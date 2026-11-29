@@ -30,42 +30,56 @@ export const PrdArtifactSchema = z.object({
 
 export type PrdArtifact = z.infer<typeof PrdArtifactSchema>;
 
+const cleanText = (v: unknown): string | undefined =>
+  typeof v === 'string' && v.trim().length > 0 ? v.trim() : undefined;
+
+/** Accepts a string array or a single string; drops empty items; undefined if nothing usable. */
+const cleanList = (v: unknown): string[] | undefined => {
+  if (typeof v === 'string') return cleanText(v) ? [v.trim()] : undefined;
+  if (!Array.isArray(v)) return undefined;
+  const items = v
+    .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+    .map((s) => s.trim());
+  return items.length > 0 ? items : undefined;
+};
+
 /**
- * Repairs the Planner fields known to be omitted by some structured-output models.
- * Other PRD fields remain untouched and are still enforced by PrdArtifactSchema.
+ * Repairs PRD fields that some structured-output models omit. Every field required by
+ * PrdArtifactSchema is covered, so strict validation afterwards should pass.
  */
 export function repairPrd(raw: unknown): { value: unknown; repairs: string[] } {
   const repairs: string[] = [];
   const src =
     raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
 
-  const appName = typeof src.appName === 'string' && src.appName.trim() ? src.appName : undefined;
-  const tagline = typeof src.tagline === 'string' && src.tagline.trim() ? src.tagline : undefined;
-  const summary = typeof src.summary === 'string' && src.summary.trim() ? src.summary : undefined;
-  const userFlows =
-    Array.isArray(src.userFlows) &&
-    src.userFlows.length > 0 &&
-    src.userFlows.every((flow) => typeof flow === 'string' && flow.trim().length > 0)
-      ? src.userFlows
-      : undefined;
+  // Records the field name when the fallback is used
+  const pick = <T>(key: string, value: T | undefined, fallback: T): T => {
+    if (value === undefined) {
+      repairs.push(key);
+      return fallback;
+    }
+    return value;
+  };
 
-  if (appName === undefined) repairs.push('appName');
-  if (tagline === undefined) repairs.push('tagline');
-  if (summary === undefined) repairs.push('summary');
-  if (userFlows === undefined) repairs.push('userFlows');
+  const summary = pick('summary', cleanText(src.summary), 'Application generated from user requirements.');
 
   return {
     value: {
       ...src,
-      appName: appName ?? 'Generated Application',
-      tagline: tagline ?? 'AI-generated application',
-      summary: summary ?? 'Application generated from user requirements.',
-      userFlows:
-        userFlows ?? [
-          'User opens application',
-          'User completes primary workflow',
-          'System stores and presents results',
-        ],
+      appName: pick('appName', cleanText(src.appName), 'Generated Application'),
+      tagline: pick('tagline', cleanText(src.tagline), 'AI-generated application'),
+      summary,
+      features: pick('features', cleanList(src.features), [summary]),
+      userFlows: pick('userFlows', cleanList(src.userFlows), [
+        'User opens application',
+        'User completes primary workflow',
+        'System stores and presents results',
+      ]),
+      constraints: pick('constraints', cleanList(src.constraints), [
+        'Runs fully in the browser',
+        'Dark theme with accessible contrast',
+        'Responsive layout',
+      ]),
     },
     repairs,
   };
