@@ -4,6 +4,25 @@ import type { CompletionRequest, CompletionResult, LLMProvider } from './provide
 
 const providers = new Map<string, LLMProvider>();
 
+export function getEnvironmentValue(
+  name: string,
+  env: NodeJS.ProcessEnv = process.env
+): string | undefined {
+  const visited = new Set<string>();
+  let currentName = name;
+
+  while (!visited.has(currentName)) {
+    visited.add(currentName);
+    const value = env[currentName]?.trim();
+    if (!value) return undefined;
+    const reference = value.match(/^process\.env\.([A-Za-z_][A-Za-z0-9_]*)$/);
+    if (!reference) return value;
+    currentName = reference[1];
+  }
+
+  return undefined;
+}
+
 function cleanKey(val?: string): string | undefined {
   const trimmed = val?.trim();
   if (!trimmed || trimmed === 'MY_GEMINI_API_KEY') return undefined;
@@ -17,7 +36,9 @@ export function initProviders(
 ): void {
   providers.clear();
   const geminiKey = cleanKey(env.GEMINI_API_KEY);
-  const nvidiaKey = cleanKey(env.NVIDIA_API_KEY_2) ?? cleanKey(env.NVIDIA_API_KEY);
+  const nvidiaKey =
+    cleanKey(getEnvironmentValue('NVIDIA_API_KEY_2', env)) ??
+    cleanKey(getEnvironmentValue('NVIDIA_API_KEY', env));
 
   if (geminiKey) providers.set('gemini', new GeminiProvider(geminiKey));
   if (nvidiaKey) providers.set('nvidia', new NvidiaProvider(nvidiaKey));

@@ -5,6 +5,7 @@ import { extractJson } from './agents/parse.js';
 import type { ImagePart } from './llm/provider.js';
 import {
   completeWith,
+  getEnvironmentValue,
   hasProvider,
   initProviders,
   listProviderIds,
@@ -22,7 +23,7 @@ export function getDefaultModel(): string {
 }
 
 function getConfiguredEnv(name: string): string | undefined {
-  return process.env[`${name}_2`]?.trim() || process.env[name]?.trim() || undefined;
+  return getEnvironmentValue(`${name}_2`) ?? getEnvironmentValue(name);
 }
 
 export function getDefaultModelForAgent(agentId: AgentId): string {
