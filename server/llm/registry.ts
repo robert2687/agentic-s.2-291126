@@ -17,7 +17,7 @@ export function initProviders(
 ): void {
   providers.clear();
   const geminiKey = cleanKey(env.GEMINI_API_KEY);
-  const nvidiaKey = cleanKey(env.NVIDIA_API_KEY);
+  const nvidiaKey = cleanKey(env.NVIDIA_API_KEY_2) ?? cleanKey(env.NVIDIA_API_KEY);
 
   if (geminiKey) providers.set('gemini', new GeminiProvider(geminiKey));
   if (nvidiaKey) providers.set('nvidia', new NvidiaProvider(nvidiaKey));

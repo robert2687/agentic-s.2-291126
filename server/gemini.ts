@@ -21,15 +21,19 @@ export function getDefaultModel(): string {
   return process.env.GEMINI_MODEL?.trim() || 'gemini-4-hydrogen';
 }
 
+function getConfiguredEnv(name: string): string | undefined {
+  return process.env[`${name}_2`]?.trim() || process.env[name]?.trim() || undefined;
+}
+
 export function getDefaultModelForAgent(agentId: AgentId): string {
-  const envMap: Record<AgentId, string | undefined> = {
-    planner: process.env.MODEL_PLANNER,
-    designer: process.env.MODEL_DESIGNER,
-    architect: process.env.MODEL_ARCHITECT,
-    coder: process.env.MODEL_CODER,
-    patcher: process.env.MODEL_PATCHER,
+  const modelSource: Record<AgentId, string> = {
+    planner: 'MODEL_PLANNER',
+    designer: 'MODEL_PLANNER',
+    architect: 'MODEL_ARCHITECT',
+    coder: 'MODEL_ARCHITECT',
+    patcher: 'MODEL_PLANNER',
   };
-  const configured = envMap[agentId]?.trim();
+  const configured = getConfiguredEnv(modelSource[agentId]);
   return configured || getDefaultModel();
 }
 
@@ -39,8 +43,7 @@ export function hasGeminiApiKey(): boolean {
 }
 
 export function hasNvidiaApiKey(): boolean {
-  const key = process.env.NVIDIA_API_KEY?.trim();
-  return Boolean(key);
+  return Boolean(getConfiguredEnv('NVIDIA_API_KEY'));
 }
 
 function extractJsonText(raw: string): string {
