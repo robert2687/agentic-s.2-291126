@@ -52,7 +52,7 @@ export function repairPrd(raw: unknown): { value: unknown; repairs: string[] } {
   const src =
     raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
 
-  // Records the field name when the fallback is used
+  // Records the field name whenever the fallback is used
   const pick = <T>(key: string, value: T | undefined, fallback: T): T => {
     if (value === undefined) {
       repairs.push(key);
@@ -213,7 +213,7 @@ export function repairDesignSystem(raw: unknown): { value: DesignSystemArtifact;
 }
 
 export const ArchitectureArtifactSchema = z.object({
-  fileTree: z.array(z.string()).min(1),
+  fileTree: z.array(z.string()),
   dependencies: z.record(z.string(), z.string()),
   dataModels: z.array(
     z.object({
