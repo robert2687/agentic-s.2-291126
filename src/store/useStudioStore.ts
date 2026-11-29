@@ -26,15 +26,16 @@ const LS_PROJECTS_KEY = 'agentic-studio:projects';
 const LS_AGENTS_KEY = 'agentic-studio:agents';
 const LS_THEME_KEY = 'agentic-studio:theme';
 const LS_MODEL_KEY = 'agentic-studio:default-model';
+const DEFAULT_MODEL = 'nvidia:nvidia/nemotron-3-ultra-550b-a55b';
 
 export const AVAILABLE_MODELS = [
-  { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (Fast Default)' },
+  { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen' },
   { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro' },
   { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash' },
   { id: 'gemini-3.1-pro-preview', label: 'Gemini 3.1 Pro Preview' },
   {
     id: 'nvidia:nvidia/nemotron-3-ultra-550b-a55b',
-    label: 'NVIDIA Nemotron 3 Ultra 550B',
+    label: 'NVIDIA Nemotron 3 Ultra 550B (Default)',
   },
   {
     id: 'nvidia:nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
@@ -247,7 +248,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
     : 'dark') as 'dark' | 'light',
   defaultModel:
     (typeof localStorage !== 'undefined' && localStorage.getItem(LS_MODEL_KEY)) ||
-    'gemini-4-hydrogen',
+    DEFAULT_MODEL,
   availableModels: AVAILABLE_MODELS,
   capabilities: null,
 
@@ -371,7 +372,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 
       const preferredModel =
         (typeof localStorage !== 'undefined' && localStorage.getItem(LS_MODEL_KEY)) ||
-        caps.defaultModel;
+        DEFAULT_MODEL;
       const availableModels = mergeProviderModels(providerModels, caps.defaultModel);
 
       set((s) => ({

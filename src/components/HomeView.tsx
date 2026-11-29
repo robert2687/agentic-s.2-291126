@@ -217,7 +217,7 @@ export function HomeView() {
 
             <div className="flex items-center gap-3 ml-auto">
               <select
-                aria-label="Select Gemini Model"
+                aria-label="Select model"
                 value={model}
                 onChange={(e) => setModel(e.target.value)}
                 className="h-10 rounded-md bg-slate-100 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 px-3 text-xs text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500"
