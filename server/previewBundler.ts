@@ -1,0 +1,274 @@
+import * as esbuild from 'esbuild';
+import fs from 'fs';
+import { createRequire } from 'module';
+import path from 'path';
+import { compile as compileTailwind } from 'tailwindcss';
+import type { BundleResponse, ProjectFile } from '../shared/types.js';
+
+const require = createRequire(import.meta.url);
+const workspaceRoot = process.cwd();
+const nodeModulesDir = path.join(workspaceRoot, 'node_modules');
+
+function normalizeProjectPath(p: string): string {
+  const clean = p.replace(/\\/g, '/').replace(/^\.\//, '');
+  return clean.startsWith('/') ? clean.slice(1) : clean;
+}
+
+function resolveVirtualImport(
+  importerPath: string,
+  importPath: string,
+  fileMap: Map<string, ProjectFile>
+): string | null {
+  if (!importPath.startsWith('.')) return null;
+
+  const baseDir = path.posix.dirname(normalizeProjectPath(importerPath));
+  const joined = path.posix.normalize(path.posix.join(baseDir, importPath));
+  const candidates = [
+    joined,
+    `${joined}.tsx`,
+    `${joined}.ts`,
+    `${joined}.jsx`,
+    `${joined}.js`,
+    `${joined}.css`,
+    `${joined}/index.tsx`,
+    `${joined}/index.ts`,
+    `${joined}/index.jsx`,
+    `${joined}/index.js`,
+  ];
+
+  for (const candidate of candidates) {
+    if (fileMap.has(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+function findEntryFile(fileMap: Map<string, ProjectFile>): string | null {
+  const preferred = ['src/main.tsx', 'src/index.tsx', 'src/App.tsx', 'src/main.jsx', 'src/App.jsx'];
+  for (const candidate of preferred) {
+    if (fileMap.has(candidate)) return candidate;
+  }
+  for (const key of fileMap.keys()) {
+    if (key.endsWith('.tsx') || key.endsWith('.jsx')) return key;
+  }
+  return null;
+}
+
+function extractCandidateClasses(files: ProjectFile[]): string[] {
+  const classSet = new Set<string>();
+  const tokenRegex = /[A-Za-z0-9_:/.\-[\]%#!]+/g;
+
+  for (const file of files) {
+    if (file.path.endsWith('.css')) continue;
+    const matches = file.content.match(tokenRegex);
+    if (!matches) continue;
+    for (const token of matches) {
+      if (token.length >= 2 && token.length <= 80) {
+        classSet.add(token);
+      }
+    }
+  }
+  return Array.from(classSet);
+}
+
+/**
+ * Compiles generated project files in-memory via esbuild + Tailwind CSS v4.
+ * Provides instant, COEP-safe self-hosted bundles for the sandboxed preview iframe
+ * and surfaces exact TypeScript/JSX compilation errors to the Patcher agent.
+ */
+export async function bundleProjectFiles(files: ProjectFile[]): Promise<BundleResponse> {
+  const fileMap = new Map<string, ProjectFile>();
+  for (const file of files) {
+    fileMap.set(normalizeProjectPath(file.path), file);
+  }
+
+  const entryFile = findEntryFile(fileMap);
+  if (!entryFile) {
+    return {
+      ok: false,
+      errors: [
+        {
+          file: 'src/App.tsx',
+          line: 1,
+          column: 1,
+          text: 'Missing React entry point (src/main.tsx or src/App.tsx).',
+        },
+      ],
+    };
+  }
+
+  const hasAppFile = fileMap.has('src/App.tsx') || fileMap.has('src/App.jsx');
+  const bootstrapEntry =
+    entryFile === 'src/App.tsx' || entryFile === 'src/App.jsx' || !hasAppFile
+      ? `
+import React from 'react';
+import { createRoot } from 'react-dom/client';
+import App from './${entryFile}';
+
+const rootEl = document.getElementById('root');
+if (rootEl) {
+  createRoot(rootEl).render(React.createElement(App));
+}
+`
+      : fileMap.get(entryFile)!.content;
+
+  const virtualPlugin: esbuild.Plugin = {
+    name: 'agentic-virtual-fs',
+    setup(build) {
+      build.onResolve({ filter: /^virtual:entry$/ }, () => ({
+        path: 'virtual:entry',
+        namespace: 'virtual-entry',
+      }));
+
+      build.onLoad({ filter: /^virtual:entry$/, namespace: 'virtual-entry' }, () => ({
+        contents: bootstrapEntry,
+        loader: 'tsx',
+        resolveDir: workspaceRoot,
+      }));
+
+      build.onResolve({ filter: /.*/ }, (args) => {
+        // Ignore CSS imports in JS bundle; CSS is compiled separately via Tailwind v4
+        if (args.path.endsWith('.css')) {
+          return { path: args.path, namespace: 'virtual-css' };
+        }
+
+        // Virtual relative imports inside generated project
+        if (args.namespace === 'virtual-file' || args.namespace === 'virtual-entry') {
+          const importer =
+            args.namespace === 'virtual-entry' ? entryFile : args.importer;
+          const resolvedVirtual = resolveVirtualImport(importer, args.path, fileMap);
+          if (resolvedVirtual) {
+            return { path: resolvedVirtual, namespace: 'virtual-file' };
+          }
+          if (args.path.startsWith('@/')) {
+            const aliasPath = args.path.slice(2);
+            const resolvedAlias = resolveVirtualImport('src/main.tsx', `./${aliasPath}`, fileMap);
+            if (resolvedAlias) {
+              return { path: resolvedAlias, namespace: 'virtual-file' };
+            }
+          }
+        }
+
+        // Resolve allowed UI/runtime dependencies from host workspace node_modules
+        const barePkg = args.path;
+        const allowedRoots = ['react', 'react-dom', 'lucide-react', 'clsx', 'tailwind-merge', 'zustand'];
+        if (
+          allowedRoots.some((root) => barePkg === root || barePkg.startsWith(`${root}/`))
+        ) {
+          try {
+            const resolved = require.resolve(barePkg, { paths: [nodeModulesDir] });
+            return { path: resolved };
+          } catch {
+            return null;
+          }
+        }
+
+        return null;
+      });
+
+      build.onLoad({ filter: /.*/, namespace: 'virtual-css' }, () => ({
+        contents: '',
+        loader: 'js',
+      }));
+
+      build.onLoad({ filter: /.*/, namespace: 'virtual-file' }, (args) => {
+        const file = fileMap.get(args.path);
+        if (!file) {
+          return {
+            errors: [{ text: `Virtual file not found: ${args.path}` }],
+          };
+        }
+        const ext = path.posix.extname(args.path);
+        const loader: esbuild.Loader =
+          ext === '.ts'
+            ? 'ts'
+            : ext === '.jsx'
+              ? 'jsx'
+              : ext === '.js'
+                ? 'js'
+                : ext === '.json'
+                  ? 'json'
+                  : 'tsx';
+        return {
+          contents: file.content,
+          loader,
+          resolveDir: workspaceRoot,
+        };
+      });
+    },
+  };
+
+  try {
+    const result = await esbuild.build({
+      entryPoints: ['virtual:entry'],
+      bundle: true,
+      write: false,
+      format: 'iife',
+      platform: 'browser',
+      target: ['es2020'],
+      jsx: 'automatic',
+      sourcemap: false,
+      plugins: [virtualPlugin],
+      define: {
+        'process.env.NODE_ENV': '"development"',
+      },
+    });
+
+    const js = result.outputFiles[0]?.text ?? '';
+
+    // Compile Tailwind v4 CSS for all utility classes detected in generated files
+    const userCssFiles = files
+      .filter((f) => f.path.endsWith('.css'))
+      .map((f) => f.content.replace(/@import\s+["']tailwindcss["'];?/g, ''))
+      .join('\n');
+
+    let compiledTailwind = '';
+    try {
+      const tailwindIndexPath = require.resolve('tailwindcss/index.css');
+      const tailwindIndexCss = fs.readFileSync(tailwindIndexPath, 'utf8');
+      const compiler = await compileTailwind('@import "tailwindcss";', {
+        loadStylesheet: async (id: string, base: string) => {
+          if (id === 'tailwindcss') {
+            return { path: id, base, content: tailwindIndexCss };
+          }
+          throw new Error(`Unsupported stylesheet import: ${id}`);
+        },
+      });
+      const candidates = extractCandidateClasses(files);
+      compiledTailwind = compiler.build(candidates);
+    } catch {
+      compiledTailwind = '';
+    }
+
+    return {
+      ok: true,
+      js,
+      css: `${compiledTailwind}\n${userCssFiles}`,
+    };
+  } catch (err) {
+    const buildErr = err as esbuild.BuildFailure;
+    if (Array.isArray(buildErr?.errors) && buildErr.errors.length > 0) {
+      return {
+        ok: false,
+        errors: buildErr.errors.map((e) => ({
+          file: e.location?.file || 'src/App.tsx',
+          line: e.location?.line || 1,
+          column: e.location?.column || 1,
+          text: e.text,
+        })),
+      };
+    }
+    return {
+      ok: false,
+      errors: [
+        {
+          file: 'src/App.tsx',
+          line: 1,
+          column: 1,
+          text: err instanceof Error ? err.message : String(err),
+        },
+      ],
+    };
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Agentic Studio",
+  "description": "Multi-agent AI software engineering platform with LangGraph orchestration, live preview runtime, and self-healing Patcher loop.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

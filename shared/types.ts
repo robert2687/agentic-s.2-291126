@@ -1,0 +1,165 @@
+export type AgentId = 'planner' | 'designer' | 'architect' | 'coder' | 'patcher';
+
+export type AgentStatus = 'idle' | 'running' | 'done' | 'error';
+
+export type ProjectStatus = 'Ready' | 'Building' | 'Live' | 'Error';
+
+export type NavSection =
+  | 'home'
+  | 'projects'
+  | 'session'
+  | 'templates'
+  | 'knowledge'
+  | 'agents'
+  | 'settings';
+
+export interface AgentEvent {
+  id: string;
+  agent: AgentId;
+  status: AgentStatus;
+  message: string;
+  timestamp: string;
+  filesChanged: string[];
+}
+
+export interface ProjectFile {
+  path: string;
+  content: string;
+  language: string;
+}
+
+export interface ProjectVersion {
+  id: string;
+  label: string;
+  authorAgent: AgentId | 'user';
+  timestamp: string;
+  filesCount: number;
+  files: ProjectFile[];
+}
+
+export interface TokenUsage {
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  estimatedCostUsd: number;
+}
+
+export interface PrdArtifact {
+  appName: string;
+  tagline: string;
+  summary: string;
+  features: string[];
+  userFlows: string[];
+  constraints: string[];
+}
+
+export interface DesignSystemArtifact {
+  palette: {
+    background: string;
+    surface: string;
+    primary: string;
+    accent: string;
+    text: string;
+  };
+  typography: {
+    displayFont: string;
+    bodyFont: string;
+    monoFont: string;
+  };
+  spacingScale: string;
+  components: string[];
+}
+
+export interface ArchitectureArtifact {
+  fileTree: string[];
+  dependencies: Record<string, string>;
+  dataModels: Array<{
+    name: string;
+    fields: string[];
+  }>;
+  interfaces: string[];
+}
+
+export interface ProjectState {
+  id: string;
+  name: string;
+  description: string;
+  prompt: string;
+  stack: string[];
+  model: string;
+  status: ProjectStatus;
+  createdAt: string;
+  updatedAt: string;
+  prd?: PrdArtifact;
+  designSystem?: DesignSystemArtifact;
+  architecture?: ArchitectureArtifact;
+  files: ProjectFile[];
+  logs: AgentEvent[];
+  versions?: ProjectVersion[];
+  usage?: TokenUsage;
+  retryCount: number;
+  escalated?: boolean;
+}
+
+export interface PatchItem {
+  path: string;
+  search: string;
+  replace: string;
+  explanation: string;
+}
+
+export interface PatchResult {
+  summary: string;
+  rootCause: string;
+  patches: PatchItem[];
+  updatedFiles: ProjectFile[];
+}
+
+export interface AgentConfig {
+  id: AgentId;
+  name: string;
+  role: string;
+  systemPrompt: string;
+  model: string;
+  temperature: number;
+}
+
+export interface KnowledgeArticle {
+  id: string;
+  title: string;
+  category: 'Architecture' | 'State' | 'DevOps' | 'AI Models' | 'Design' | 'Security';
+  readTime: string;
+  summary: string;
+  markdown: string;
+}
+
+export interface TemplateItem {
+  id: string;
+  title: string;
+  category: 'Web App' | 'Internal Tool' | 'DB Dashboard' | 'Analytics' | 'Workflow';
+  description: string;
+  stack: string[];
+  prompt: string;
+  files: ProjectFile[];
+}
+
+export interface ServerCapabilities {
+  hasGeminiKey: boolean;
+  hasNvidiaKey?: boolean;
+  providers?: string[];
+  hasSupabase: boolean;
+  defaultModel: string;
+  persistenceMode: 'supabase' | 'local-file';
+}
+
+export interface BundleResponse {
+  ok: boolean;
+  js?: string;
+  css?: string;
+  errors?: Array<{
+    file: string;
+    line: number;
+    column: number;
+    text: string;
+  }>;
+}

@@ -1,0 +1,202 @@
+import { Type } from '@google/genai';
+import { z } from 'zod';
+import type { AgentId } from '../shared/types.js';
+import { extractJson } from './agents/parse.js';
+import {
+  completeWith,
+  hasProvider,
+  initProviders,
+  listProviderIds,
+  parseModelSpec,
+} from './llm/registry.js';
+
+function ensureProvidersInitialized(): void {
+  if (listProviderIds().length === 0) {
+    initProviders(process.env, { allowEmpty: true });
+  }
+}
+
+export function getDefaultModel(): string {
+  return process.env.GEMINI_MODEL?.trim() || 'gemini-4-hydrogen';
+}
+
+export function getDefaultModelForAgent(agentId: AgentId): string {
+  const envMap: Record<AgentId, string | undefined> = {
+    planner: process.env.MODEL_PLANNER,
+    designer: process.env.MODEL_DESIGNER,
+    architect: process.env.MODEL_ARCHITECT,
+    coder: process.env.MODEL_CODER,
+    patcher: process.env.MODEL_PATCHER,
+  };
+  const configured = envMap[agentId]?.trim();
+  return configured || getDefaultModel();
+}
+
+export function hasGeminiApiKey(): boolean {
+  const key = process.env.GEMINI_API_KEY?.trim();
+  return Boolean(key && key !== 'MY_GEMINI_API_KEY');
+}
+
+export function hasNvidiaApiKey(): boolean {
+  const key = process.env.NVIDIA_API_KEY?.trim();
+  return Boolean(key);
+}
+
+function extractJsonText(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('```')) {
+    const firstNewline = trimmed.indexOf('\n');
+    const lastFence = trimmed.lastIndexOf('```');
+    if (firstNewline !== -1 && lastFence > firstNewline) {
+      return trimmed.slice(firstNewline + 1, lastFence).trim();
+    }
+  }
+  return trimmed;
+}
+
+function resolveProviderSpec(rawModel?: string): {
+  effectiveSpec: string;
+  provider: string;
+} {
+  ensureProvidersInitialized();
+  const rawSpec = rawModel?.trim() || getDefaultModel();
+  let effectiveSpec = rawSpec;
+  const parsedSpec = parseModelSpec(rawSpec);
+
+  if (!hasProvider(parsedSpec.provider)) {
+    if (parsedSpec.provider === 'nvidia' && hasProvider('gemini')) {
+      effectiveSpec = getDefaultModel();
+    } else {
+      throw new Error(
+        `Provider "${parsedSpec.provider}" is not configured on the server. Set GEMINI_API_KEY or NVIDIA_API_KEY.`
+      );
+    }
+  }
+
+  return {
+    effectiveSpec,
+    provider: parseModelSpec(effectiveSpec).provider,
+  };
+}
+
+function isAbortOrFatalError(err: Error): boolean {
+  return (
+    err.name === 'AbortError' ||
+    err.message.includes('aborted') ||
+    err.message.includes('API_KEY_INVALID') ||
+    err.message.includes('PERMISSION_DENIED') ||
+    err.message.includes('NOT_FOUND') ||
+    err.message.includes('(401)') ||
+    err.message.includes('(403)')
+  );
+}
+
+export interface TextGenerationOptions {
+  model?: string;
+  systemInstruction: string;
+  prompt: string;
+  temperature?: number;
+  maxTokens?: number;
+  signal?: AbortSignal;
+  onUsage?: (usage: { inputTokens: number; outputTokens: number; totalTokens: number }) => void;
+}
+
+export async function generateText(options: TextGenerationOptions): Promise<string> {
+  if (options.signal?.aborted) {
+    throw new DOMException('Request aborted', 'AbortError');
+  }
+  const { effectiveSpec } = resolveProviderSpec(options.model);
+  const result = await completeWith(effectiveSpec, {
+    messages: [
+      { role: 'system', content: options.systemInstruction },
+      { role: 'user', content: options.prompt },
+    ],
+    temperature: options.temperature,
+    maxTokens: options.maxTokens,
+    signal: options.signal,
+  });
+
+  if (options.onUsage && result.usage) {
+    options.onUsage(result.usage);
+  }
+  return result.text;
+}
+
+export interface StructuredGeminiOptions<T> {
+  model?: string;
+  systemInstruction: string;
+  prompt: string;
+  temperature?: number;
+  maxTokens?: number;
+  signal?: AbortSignal;
+  responseSchema?: Record<string, unknown>;
+  zodSchema: z.ZodType<T>;
+  maxRetries?: number;
+  onUsage?: (usage: { inputTokens: number; outputTokens: number; totalTokens: number }) => void;
+}
+
+/**
+ * Calls the registered LLM provider ("gemini" or "nvidia" via "provider:model" format)
+ * via server/llm/registry.ts and validates the structured JSON payload with Zod.
+ */
+export async function generateStructuredJson<T>(
+  options: StructuredGeminiOptions<T>
+): Promise<T> {
+  const { effectiveSpec, provider } = resolveProviderSpec(options.model);
+  const maxRetries = options.maxRetries ?? 2;
+  let lastError: Error | null = null;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    if (options.signal?.aborted) {
+      throw new DOMException('Request aborted', 'AbortError');
+    }
+    try {
+      const retryHint =
+        attempt > 0 && lastError
+          ? `\n\nPREVIOUS OUTPUT FAILED VALIDATION WITH ERROR:\n${lastError.message}\nReturn strictly valid JSON matching the exact schema.`
+          : '';
+
+      const systemContent =
+        provider === 'nvidia'
+          ? `${options.systemInstruction}\n\nRespond ONLY with a valid JSON object matching the requested schema.`
+          : options.systemInstruction;
+
+      const result = await completeWith(effectiveSpec, {
+        messages: [
+          { role: 'system', content: systemContent },
+          { role: 'user', content: `${options.prompt}${retryHint}` },
+        ],
+        temperature: options.temperature,
+        maxTokens: options.maxTokens,
+        signal: options.signal,
+        responseMimeType: 'application/json',
+        responseSchema: provider === 'gemini' ? options.responseSchema : undefined,
+      });
+
+      if (options.onUsage && result.usage) {
+        options.onUsage(result.usage);
+      }
+
+      const jsonText = extractJsonText(result.text);
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(jsonText);
+      } catch {
+        parsed = extractJson(result.text);
+      }
+      return options.zodSchema.parse(parsed);
+    } catch (err) {
+      lastError = err instanceof Error ? err : new Error(String(err));
+      if (options.signal?.aborted || isAbortOrFatalError(lastError)) {
+        throw lastError;
+      }
+      if (attempt < maxRetries) {
+        await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+      }
+    }
+  }
+
+  throw lastError ?? new Error('Failed to generate valid structured JSON from LLM provider.');
+}
+
+export { Type };

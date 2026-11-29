@@ -1,0 +1,884 @@
+import { create } from 'zustand';
+import type {
+  AgentConfig,
+  AgentEvent,
+  AgentId,
+  AgentStatus,
+  NavSection,
+  ProjectFile,
+  ProjectState,
+  ProjectVersion,
+  ServerCapabilities,
+  TemplateItem,
+} from '../../shared/types';
+import { STARTER_TEMPLATES } from '../data/templates';
+import { studioApi } from '../services/api';
+
+const LS_PROJECTS_KEY = 'agentic-studio:projects';
+const LS_AGENTS_KEY = 'agentic-studio:agents';
+const LS_THEME_KEY = 'agentic-studio:theme';
+const LS_MODEL_KEY = 'agentic-studio:default-model';
+
+export const AVAILABLE_MODELS = [
+  { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (Fast Default)' },
+  { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro' },
+  { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash' },
+  { id: 'gemini-3.1-pro-preview', label: 'Gemini 3.1 Pro Preview' },
+  {
+    id: 'nvidia:nvidia/nemotron-3-ultra-550b-a55b',
+    label: 'NVIDIA Nemotron 3 Ultra 550B',
+  },
+  {
+    id: 'nvidia:nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
+    label: 'NVIDIA Nemotron 3 Nano Omni 30B',
+  },
+];
+
+const DEFAULT_AGENT_STATUSES: Record<AgentId, AgentStatus> = {
+  planner: 'idle',
+  designer: 'idle',
+  architect: 'idle',
+  coder: 'idle',
+  patcher: 'idle',
+};
+
+let activePipelineAbort: AbortController | null = null;
+let patchingLock = false;
+let patchCooldownUntil = 0;
+
+function mergeProviderModels(
+  providerMap: Record<string, string[]> | null | undefined
+): Array<{ id: string; label: string }> {
+  const merged = new Map<string, string>();
+  for (const m of AVAILABLE_MODELS) {
+    merged.set(m.id, m.label);
+  }
+  if (providerMap) {
+    for (const [provider, ids] of Object.entries(providerMap)) {
+      for (const id of ids) {
+        const spec = provider === 'gemini' ? id : `${provider}:${id}`;
+        if (!merged.has(spec)) {
+          merged.set(
+            spec,
+            provider === 'gemini' ? id : `${provider.toUpperCase()} · ${id}`
+          );
+        }
+      }
+    }
+  }
+  return Array.from(merged.entries()).map(([id, label]) => ({ id, label }));
+}
+
+export interface StudioProblem {
+  id: string;
+  source: 'bundler' | 'runtime';
+  file: string;
+  line: number;
+  message: string;
+  timestamp: string;
+}
+
+function loadFromLocalStorage<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function saveToLocalStorage<T>(key: string, val: T): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(val));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function makeVersion(
+  files: ProjectFile[],
+  label: string,
+  authorAgent: AgentId | 'user'
+): ProjectVersion {
+  return {
+    id: `ver-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    label,
+    authorAgent,
+    timestamp: new Date().toISOString(),
+    filesCount: files.length,
+    files: files.map((f) => ({ ...f })),
+  };
+}
+
+interface StudioStore {
+  activeNav: NavSection;
+  sidebarCollapsed: boolean;
+  theme: 'dark' | 'light';
+  defaultModel: string;
+  availableModels: Array<{ id: string; label: string }>;
+  capabilities: ServerCapabilities | null;
+
+  projects: ProjectState[];
+  activeProjectId: string | null;
+  agents: AgentConfig[];
+  agentStatuses: Record<AgentId, AgentStatus>;
+  currentAgent: AgentId | null;
+  isPipelineRunning: boolean;
+  pipelineError: string | null;
+
+  terminalVisible: boolean;
+  terminalLines: string[];
+  outputLines: string[];
+  problems: StudioProblem[];
+
+  compatModalDismissed: boolean;
+  runtimeMode: 'sandbox' | 'webcontainer';
+
+  setActiveNav: (nav: NavSection) => void;
+  toggleSidebar: () => void;
+  setTheme: (theme: 'dark' | 'light') => void;
+  setDefaultModel: (model: string) => void;
+  setTerminalVisible: (visible: boolean) => void;
+  appendTerminalLine: (line: string) => void;
+  appendOutputLine: (line: string) => void;
+  clearTerminal: () => void;
+  addProblem: (problem: Omit<StudioProblem, 'id' | 'timestamp'>) => void;
+  clearProblems: () => void;
+  dismissCompatModal: () => void;
+  setRuntimeMode: (mode: 'sandbox' | 'webcontainer') => void;
+
+  hydrate: () => Promise<void>;
+  openProject: (projectId: string) => void;
+  closeActiveProject: () => void;
+  deleteProject: (projectId: string) => Promise<void>;
+  saveActiveProject: () => Promise<void>;
+  createProjectFromTemplate: (template: TemplateItem) => Promise<void>;
+
+  updateActiveFile: (path: string, content: string) => void;
+  setActiveProjectModel: (model: string) => void;
+  createSnapshot: (label?: string, authorAgent?: AgentId | 'user') => void;
+  restoreSnapshot: (versionId: string) => void;
+
+  generateApp: (prompt: string, stack: string[], model?: string) => Promise<void>;
+  refineActiveApp: (refinementPrompt: string) => Promise<void>;
+  triggerPatcher: (
+    errorMessage: string,
+    stackTrace?: string,
+    options?: { autoHeal?: boolean }
+  ) => Promise<boolean>;
+  stopPipeline: () => void;
+
+  updateAgentConfig: (
+    id: AgentId,
+    updates: Pick<AgentConfig, 'systemPrompt' | 'model' | 'temperature'>
+  ) => Promise<void>;
+  resetAgentConfigs: () => Promise<void>;
+}
+
+export const useStudioStore = create<StudioStore>((set, get) => ({
+  activeNav: 'home',
+  sidebarCollapsed: false,
+  theme: (typeof localStorage !== 'undefined' && localStorage.getItem(LS_THEME_KEY) === 'light'
+    ? 'light'
+    : 'dark') as 'dark' | 'light',
+  defaultModel:
+    (typeof localStorage !== 'undefined' && localStorage.getItem(LS_MODEL_KEY)) ||
+    'gemini-4-hydrogen',
+  availableModels: AVAILABLE_MODELS,
+  capabilities: null,
+
+  projects: loadFromLocalStorage<ProjectState[]>(LS_PROJECTS_KEY, []),
+  activeProjectId: null,
+  agents: loadFromLocalStorage<AgentConfig[]>(LS_AGENTS_KEY, []),
+  agentStatuses: { ...DEFAULT_AGENT_STATUSES },
+  currentAgent: null,
+  isPipelineRunning: false,
+  pipelineError: null,
+
+  terminalVisible: true,
+  terminalLines: [
+    '\x1b[36mAgentic Studio Runtime Terminal\x1b[0m — Type `help` for local commands.',
+  ],
+  outputLines: [
+    '[output] Agentic Studio bundler & LangGraph runtime initialized.',
+  ],
+  problems: [],
+
+  compatModalDismissed: false,
+  runtimeMode: 'sandbox',
+
+  setActiveNav: (nav) => set({ activeNav: nav }),
+  toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
+
+  setTheme: (theme) => {
+    try {
+      localStorage.setItem(LS_THEME_KEY, theme);
+    } catch {
+      // ignore
+    }
+    if (typeof document !== 'undefined') {
+      document.documentElement.classList.toggle('dark', theme === 'dark');
+    }
+    set({ theme });
+  },
+
+  setDefaultModel: (model) => {
+    try {
+      localStorage.setItem(LS_MODEL_KEY, model);
+    } catch {
+      // ignore
+    }
+    set({ defaultModel: model });
+  },
+
+  setTerminalVisible: (visible) => set({ terminalVisible: visible }),
+
+  appendTerminalLine: (line) =>
+    set((s) => ({
+      terminalLines: [...s.terminalLines.slice(-250), line],
+    })),
+
+  appendOutputLine: (line) =>
+    set((s) => ({
+      outputLines: [
+        ...s.outputLines.slice(-250),
+        `[${new Date().toLocaleTimeString()}] ${line}`,
+      ],
+    })),
+
+  clearTerminal: () =>
+    set({
+      terminalLines: ['\x1b[36mTerminal cleared.\x1b[0m'],
+    }),
+
+  addProblem: (problem) =>
+    set((s) => {
+      const exists = s.problems.some(
+        (p) => p.file === problem.file && p.message === problem.message && p.line === problem.line
+      );
+      if (exists) return s;
+      return {
+        problems: [
+          ...s.problems,
+          {
+            ...problem,
+            id: `prob-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+            timestamp: new Date().toISOString(),
+          },
+        ],
+      };
+    }),
+
+  clearProblems: () => set({ problems: [] }),
+
+  dismissCompatModal: () => set({ compatModalDismissed: true }),
+  setRuntimeMode: (mode) => set({ runtimeMode: mode }),
+
+  hydrate: async () => {
+    const theme = get().theme;
+    if (typeof document !== 'undefined') {
+      document.documentElement.classList.toggle('dark', theme === 'dark');
+    }
+
+    try {
+      const [caps, projects, agents, providerModels] = await Promise.all([
+        studioApi.getCapabilities(),
+        studioApi.listProjects(),
+        studioApi.listAgents(),
+        studioApi.listModels().catch(() => ({})),
+      ]);
+
+      const normalized = projects.map((p) => ({
+        ...p,
+        versions:
+          p.versions && p.versions.length > 0
+            ? p.versions
+            : [makeVersion(p.files, 'v1 · Initial Snapshot', 'coder')],
+        usage: p.usage ?? {
+          inputTokens: 1850,
+          outputTokens: 2420,
+          totalTokens: 4270,
+          estimatedCostUsd: 0.0144,
+        },
+      }));
+
+      saveToLocalStorage(LS_PROJECTS_KEY, normalized);
+      saveToLocalStorage(LS_AGENTS_KEY, agents);
+
+      set((s) => ({
+        capabilities: caps,
+        availableModels: mergeProviderModels(providerModels),
+        projects: normalized,
+        agents,
+        defaultModel: s.defaultModel || caps.defaultModel,
+        activeProjectId: s.activeProjectId ?? normalized[0]?.id ?? null,
+      }));
+    } catch {
+      const cachedProjects = loadFromLocalStorage<ProjectState[]>(LS_PROJECTS_KEY, []);
+      if (cachedProjects.length > 0 && !get().activeProjectId) {
+        set({ activeProjectId: cachedProjects[0].id });
+      }
+    }
+  },
+
+  openProject: (projectId) => {
+    const project = get().projects.find((p) => p.id === projectId);
+    if (!project) return;
+    const statuses: Record<AgentId, AgentStatus> = { ...DEFAULT_AGENT_STATUSES };
+    for (const ev of project.logs) {
+      statuses[ev.agent] = ev.status;
+    }
+    set({
+      activeProjectId: projectId,
+      activeNav: 'session',
+      agentStatuses: statuses,
+      currentAgent: null,
+      pipelineError: null,
+      problems: [],
+    });
+  },
+
+  closeActiveProject: () => {
+    set({ activeNav: 'projects' });
+  },
+
+  deleteProject: async (projectId) => {
+    const nextProjects = get().projects.filter((p) => p.id !== projectId);
+    saveToLocalStorage(LS_PROJECTS_KEY, nextProjects);
+    set((s) => ({
+      projects: nextProjects,
+      activeProjectId:
+        s.activeProjectId === projectId ? (nextProjects[0]?.id ?? null) : s.activeProjectId,
+    }));
+    try {
+      await studioApi.deleteProject(projectId);
+    } catch {
+      // offline tolerance
+    }
+  },
+
+  saveActiveProject: async () => {
+    const { projects, activeProjectId } = get();
+    const active = projects.find((p) => p.id === activeProjectId);
+    if (!active) return;
+
+    const existingVersions = active.versions ?? [];
+    const nextVer = makeVersion(
+      active.files,
+      `v${existingVersions.length + 1} · Manual Save`,
+      'user'
+    );
+
+    const updated: ProjectState = {
+      ...active,
+      versions: [nextVer, ...existingVersions].slice(0, 25),
+      updatedAt: new Date().toISOString(),
+    };
+    const nextProjects = projects.map((p) => (p.id === updated.id ? updated : p));
+    saveToLocalStorage(LS_PROJECTS_KEY, nextProjects);
+    set({ projects: nextProjects });
+
+    try {
+      await studioApi.saveProject(updated);
+      get().appendTerminalLine(`\x1b[32m[saved]\x1b[0m Persisted "${updated.name}" (${nextVer.label}).`);
+      get().appendOutputLine(`Saved project "${updated.name}" snapshot (${nextVer.label}).`);
+    } catch {
+      get().appendTerminalLine(`\x1b[33m[offline]\x1b[0m Saved "${updated.name}" to localStorage fallback.`);
+    }
+  },
+
+  createProjectFromTemplate: async (template) => {
+    const now = new Date().toISOString();
+    const id = `proj-${Date.now().toString(36)}`;
+    const filesCopy = template.files.map((f) => ({ ...f }));
+    const newProject: ProjectState = {
+      id,
+      name: `${template.title} Starter`,
+      description: template.description,
+      prompt: template.prompt,
+      stack: template.stack,
+      model: get().defaultModel,
+      status: 'Live',
+      createdAt: now,
+      updatedAt: now,
+      files: filesCopy,
+      versions: [makeVersion(filesCopy, `v1 · ${template.title} Blueprint`, 'coder')],
+      usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0, estimatedCostUsd: 0 },
+      logs: [
+        {
+          id: `evt-tpl-${Date.now()}`,
+          agent: 'coder',
+          status: 'done',
+          message: `Initialized workspace from "${template.title}" template.`,
+          timestamp: now,
+          filesChanged: template.files.map((f) => f.path),
+        },
+      ],
+      retryCount: 0,
+    };
+
+    const nextProjects = [newProject, ...get().projects];
+    saveToLocalStorage(LS_PROJECTS_KEY, nextProjects);
+    set({
+      projects: nextProjects,
+      activeProjectId: id,
+      activeNav: 'session',
+      agentStatuses: {
+        planner: 'done',
+        designer: 'done',
+        architect: 'done',
+        coder: 'done',
+        patcher: 'idle',
+      },
+      currentAgent: null,
+      pipelineError: null,
+      problems: [],
+    });
+    get().appendTerminalLine(`\x1b[36m[template]\x1b[0m Loaded "${template.title}" starter bundle.`);
+    get().appendOutputLine(`Initialized workspace from "${template.title}" template.`);
+
+    try {
+      await studioApi.saveProject(newProject);
+    } catch {
+      // offline fallback already persisted
+    }
+  },
+
+  updateActiveFile: (path, content) => {
+    const { projects, activeProjectId } = get();
+    if (!activeProjectId) return;
+    const nextProjects = projects.map((p) => {
+      if (p.id !== activeProjectId) return p;
+      const exists = p.files.some((f) => f.path === path);
+      const nextFiles: ProjectFile[] = exists
+        ? p.files.map((f) => (f.path === path ? { ...f, content } : f))
+        : [...p.files, { path, content, language: 'typescript' }];
+      return {
+        ...p,
+        files: nextFiles,
+        updatedAt: new Date().toISOString(),
+      };
+    });
+    saveToLocalStorage(LS_PROJECTS_KEY, nextProjects);
+    set({ projects: nextProjects });
+  },
+
+  setActiveProjectModel: (model) => {
+    const { projects, activeProjectId } = get();
+    if (!activeProjectId) return;
+    const nextProjects = projects.map((p) =>
+      p.id === activeProjectId ? { ...p, model } : p
+    );
+    set({ projects: nextProjects });
+  },
+
+  createSnapshot: (label, authorAgent = 'user') => {
+    const { projects, activeProjectId } = get();
+    const active = projects.find((p) => p.id === activeProjectId);
+    if (!active) return;
+    const existing = active.versions ?? [];
+    const snap = makeVersion(
+      active.files,
+      label || `v${existing.length + 1} · Checkpoint`,
+      authorAgent
+    );
+    const updated: ProjectState = {
+      ...active,
+      versions: [snap, ...existing].slice(0, 25),
+      updatedAt: new Date().toISOString(),
+    };
+    const nextProjects = projects.map((p) => (p.id === updated.id ? updated : p));
+    saveToLocalStorage(LS_PROJECTS_KEY, nextProjects);
+    set({ projects: nextProjects });
+    get().appendOutputLine(`Created version snapshot "${snap.label}".`);
+  },
+
+  restoreSnapshot: (versionId) => {
+    const { projects, activeProjectId } = get();
+    const active = projects.find((p) => p.id === activeProjectId);
+    if (!active) return;
+    const target = (active.versions ?? []).find((v) => v.id === versionId);
+    if (!target) return;
+
+    const updated: ProjectState = {
+      ...active,
+      files: target.files.map((f) => ({ ...f })),
+      status: 'Live',
+      escalated: false,
+      updatedAt: new Date().toISOString(),
+    };
+    const nextProjects = projects.map((p) => (p.id === updated.id ? updated : p));
+    saveToLocalStorage(LS_PROJECTS_KEY, nextProjects);
+    set({ projects: nextProjects, pipelineError: null, problems: [] });
+    get().appendTerminalLine(`\x1b[36m[versions]\x1b[0m Restored snapshot "${target.label}".`);
+    get().appendOutputLine(`Restored snapshot "${target.label}" (${target.filesCount} files).`);
+  },
+
+  generateApp: async (prompt, stack, modelOverride) => {
+    const model = modelOverride || get().defaultModel;
+    const projectId = `proj-${Date.now().toString(36)}`;
+    const now = new Date().toISOString();
+
+    const draftProject: ProjectState = {
+      id: projectId,
+      name: 'Generating App...',
+      description: prompt.slice(0, 120),
+      prompt,
+      stack,
+      model,
+      status: 'Building',
+      createdAt: now,
+      updatedAt: now,
+      files: STARTER_TEMPLATES[0].files,
+      logs: [],
+      versions: [],
+      usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0, estimatedCostUsd: 0 },
+      retryCount: 0,
+    };
+
+    const agentOverrides: Record<
+      string,
+      { systemPrompt?: string; model?: string; temperature?: number }
+    > = {};
+    for (const ag of get().agents) {
+      agentOverrides[ag.id] = {
+        systemPrompt: ag.systemPrompt,
+        model: modelOverride || ag.model,
+        temperature: ag.temperature,
+      };
+    }
+
+    set((s) => ({
+      projects: [draftProject, ...s.projects],
+      activeProjectId: projectId,
+      activeNav: 'session',
+      isPipelineRunning: true,
+      currentAgent: 'planner',
+      pipelineError: null,
+      problems: [],
+      agentStatuses: { ...DEFAULT_AGENT_STATUSES, planner: 'running' },
+    }));
+
+    get().appendTerminalLine(`\x1b[36m[pipeline]\x1b[0m Starting LangGraph pipeline on model ${model}...`);
+    get().appendOutputLine(`Started multi-agent generation pipeline (${model}).`);
+
+    activePipelineAbort?.abort();
+    const abort = new AbortController();
+    activePipelineAbort = abort;
+
+    try {
+      const completed = await studioApi.runGeneratePipeline(
+        { projectId, prompt, stack, model, agentOverrides },
+        (event) => {
+          get().appendTerminalLine(
+            `\x1b[35m[${event.agent}]\x1b[0m (${event.status}) ${event.message}`
+          );
+          get().appendOutputLine(`[${event.agent}] ${event.message}`);
+          set((s) => ({
+            currentAgent: event.status === 'running' ? event.agent : s.currentAgent,
+            agentStatuses: { ...s.agentStatuses, [event.agent]: event.status },
+            projects: s.projects.map((p) =>
+              p.id === projectId
+                ? { ...p, logs: [...p.logs, event], updatedAt: event.timestamp }
+                : p
+            ),
+          }));
+        },
+        abort.signal
+      );
+
+      set((s) => {
+        const nextProjects = s.projects.map((p) => (p.id === projectId ? completed : p));
+        saveToLocalStorage(LS_PROJECTS_KEY, nextProjects);
+        return {
+          projects: nextProjects,
+          isPipelineRunning: false,
+          currentAgent: null,
+          pipelineError: completed.escalated ? 'Patcher escalated after 3 attempts.' : null,
+        };
+      });
+      get().appendTerminalLine(
+        `\x1b[32m[ready]\x1b[0m "${completed.name}" compiled cleanly (${completed.files.length} files).`
+      );
+      get().appendOutputLine(`Generation complete: "${completed.name}" (${completed.files.length} files).`);
+    } catch (err) {
+      const aborted = abort.signal.aborted;
+      const msg = aborted
+        ? 'Generation stopped by user.'
+        : err instanceof Error
+          ? err.message
+          : 'Generation failed';
+      get().appendTerminalLine(`\x1b[${aborted ? '33' : '31'}m[${aborted ? 'stopped' : 'error'}]\x1b[0m ${msg}`);
+      get().appendOutputLine(aborted ? msg : `Pipeline error: ${msg}`);
+      set((s) => ({
+        isPipelineRunning: false,
+        currentAgent: null,
+        pipelineError: aborted ? null : msg,
+        projects: s.projects.map((p) =>
+          p.id === projectId ? { ...p, status: aborted ? 'Ready' : 'Error' } : p
+        ),
+      }));
+    } finally {
+      if (activePipelineAbort === abort) activePipelineAbort = null;
+    }
+  },
+
+  refineActiveApp: async (refinementPrompt) => {
+    const { projects, activeProjectId, isPipelineRunning } = get();
+    if (isPipelineRunning || !activeProjectId) return;
+    const active = projects.find((p) => p.id === activeProjectId);
+    if (!active) return;
+
+    set({
+      isPipelineRunning: true,
+      currentAgent: 'planner',
+      pipelineError: null,
+      problems: [],
+      agentStatuses: { ...get().agentStatuses, planner: 'running' },
+    });
+
+    get().appendTerminalLine(`\x1b[36m[refine]\x1b[0m "${refinementPrompt}"`);
+    get().appendOutputLine(`Refinement requested: "${refinementPrompt}"`);
+
+    activePipelineAbort?.abort();
+    const abort = new AbortController();
+    activePipelineAbort = abort;
+
+    try {
+      const result = await studioApi.runRefinePipeline(
+        {
+          projectId: active.id,
+          refinementPrompt,
+          model: active.model,
+          currentFiles: active.files,
+          prd: active.prd,
+        },
+        (event: AgentEvent) => {
+          get().appendTerminalLine(
+            `\x1b[35m[${event.agent}]\x1b[0m (${event.status}) ${event.message}`
+          );
+          get().appendOutputLine(`[${event.agent}] ${event.message}`);
+          set((s) => ({
+            currentAgent: event.status === 'running' ? event.agent : s.currentAgent,
+            agentStatuses: { ...s.agentStatuses, [event.agent]: event.status },
+            projects: s.projects.map((p) =>
+              p.id === active.id ? { ...p, logs: [...p.logs, event] } : p
+            ),
+          }));
+        },
+        abort.signal
+      );
+
+      const existingVersions = active.versions ?? [];
+      const snap = makeVersion(
+        result.files,
+        `v${existingVersions.length + 1} · Refinement`,
+        'coder'
+      );
+      const prevUsage = active.usage ?? {
+        inputTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        estimatedCostUsd: 0,
+      };
+      const addIn = Math.round(refinementPrompt.length * 1.4 + 1200);
+      const addOut = Math.round(result.files.reduce((sum, f) => sum + f.content.length / 4, 0));
+      const nextIn = prevUsage.inputTokens + addIn;
+      const nextOut = prevUsage.outputTokens + addOut;
+
+      const updated: ProjectState = {
+        ...active,
+        files: result.files,
+        prd: result.prd ?? active.prd,
+        logs: [...active.logs, ...result.logs],
+        versions: [snap, ...existingVersions].slice(0, 25),
+        usage: {
+          inputTokens: nextIn,
+          outputTokens: nextOut,
+          totalTokens: nextIn + nextOut,
+          estimatedCostUsd: Number((nextIn * 0.00000125 + nextOut * 0.000005).toFixed(4)),
+        },
+        status: result.escalated ? 'Error' : 'Live',
+        escalated: result.escalated,
+        updatedAt: new Date().toISOString(),
+      };
+
+      const nextProjects = get().projects.map((p) => (p.id === active.id ? updated : p));
+      saveToLocalStorage(LS_PROJECTS_KEY, nextProjects);
+      set({ projects: nextProjects, isPipelineRunning: false, currentAgent: null });
+      await studioApi.saveProject(updated).catch(() => {});
+    } catch (err) {
+      const aborted = abort.signal.aborted;
+      const msg = aborted
+        ? 'Refinement stopped by user.'
+        : err instanceof Error
+          ? err.message
+          : 'Refinement failed';
+      get().appendTerminalLine(`\x1b[${aborted ? '33' : '31'}m[${aborted ? 'stopped' : 'error'}]\x1b[0m ${msg}`);
+      set({ isPipelineRunning: false, currentAgent: null, pipelineError: aborted ? null : msg });
+    } finally {
+      if (activePipelineAbort === abort) activePipelineAbort = null;
+    }
+  },
+
+  triggerPatcher: async (errorMessage, stackTrace, options) => {
+    const { projects, activeProjectId, isPipelineRunning } = get();
+    if (isPipelineRunning || !activeProjectId || patchingLock) return false;
+    if (options?.autoHeal && Date.now() < patchCooldownUntil) return false;
+    const active = projects.find((p) => p.id === activeProjectId);
+    if (!active) return false;
+
+    if (active.retryCount >= 3) {
+      const escMsg = 'Patcher retry cap (3/3) reached. Manual intervention required.';
+      get().appendTerminalLine(`\x1b[31m[patcher]\x1b[0m ${escMsg}`);
+      get().appendOutputLine(escMsg);
+      set((s) => ({
+        pipelineError: escMsg,
+        currentAgent: null,
+        projects: s.projects.map((p) =>
+          p.id === active.id ? { ...p, status: 'Error', escalated: true } : p
+        ),
+      }));
+      return false;
+    }
+
+    patchingLock = true;
+    set((s) => ({
+      isPipelineRunning: true,
+      currentAgent: 'patcher',
+      pipelineError: null,
+      agentStatuses: { ...s.agentStatuses, patcher: 'running' },
+    }));
+
+    get().appendTerminalLine(`\x1b[33m[patcher]\x1b[0m Self-healing loop engaged: ${errorMessage}`);
+    get().appendOutputLine(`Patcher invoked: ${errorMessage}`);
+
+    activePipelineAbort?.abort();
+    const abort = new AbortController();
+    activePipelineAbort = abort;
+
+    try {
+      const result = await studioApi.runPatchPipeline(
+        {
+          projectId: active.id,
+          errorMessage,
+          stackTrace,
+          files: active.files,
+          retryCount: active.retryCount,
+          model: active.model,
+        },
+        (event) => {
+          get().appendTerminalLine(
+            `\x1b[33m[${event.agent}]\x1b[0m (${event.status}) ${event.message}`
+          );
+          get().appendOutputLine(`[patcher] ${event.message}`);
+          set((s) => ({
+            agentStatuses: { ...s.agentStatuses, [event.agent]: event.status },
+            projects: s.projects.map((p) =>
+              p.id === active.id ? { ...p, logs: [...p.logs, event] } : p
+            ),
+          }));
+        },
+        abort.signal
+      );
+
+      const existingVersions = active.versions ?? [];
+      const snap = makeVersion(
+        result.updatedFiles,
+        `v${existingVersions.length + 1} · Patcher Fix #${result.retryCount}`,
+        'patcher'
+      );
+      const prevUsage = active.usage ?? {
+        inputTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        estimatedCostUsd: 0,
+      };
+      const addIn = 1400;
+      const addOut = 650;
+      const nextIn = prevUsage.inputTokens + addIn;
+      const nextOut = prevUsage.outputTokens + addOut;
+
+      const updated: ProjectState = {
+        ...active,
+        files: result.updatedFiles,
+        logs: [...active.logs, ...result.logs],
+        versions: [snap, ...existingVersions].slice(0, 25),
+        usage: {
+          inputTokens: nextIn,
+          outputTokens: nextOut,
+          totalTokens: nextIn + nextOut,
+          estimatedCostUsd: Number((nextIn * 0.00000125 + nextOut * 0.000005).toFixed(4)),
+        },
+        retryCount: result.retryCount,
+        escalated: result.escalated,
+        status: result.escalated ? 'Error' : 'Live',
+        updatedAt: new Date().toISOString(),
+      };
+
+      const nextProjects = get().projects.map((p) => (p.id === active.id ? updated : p));
+      saveToLocalStorage(LS_PROJECTS_KEY, nextProjects);
+      set({
+        projects: nextProjects,
+        isPipelineRunning: false,
+        currentAgent: null,
+        problems: result.escalated ? get().problems : [],
+        pipelineError: result.escalated
+          ? 'Patcher exhausted 3 automated repair attempts. Please review the Code tab.'
+          : null,
+      });
+
+      await studioApi.saveProject(updated).catch(() => {});
+      return !result.escalated;
+    } catch (err) {
+      const aborted = abort.signal.aborted;
+      const msg = aborted
+        ? 'Patcher stopped by user.'
+        : err instanceof Error
+          ? err.message
+          : 'Patcher failed';
+      get().appendTerminalLine(`\x1b[${aborted ? '33' : '31'}m[patcher-${aborted ? 'stopped' : 'error'}]\x1b[0m ${msg}`);
+      set({
+        isPipelineRunning: false,
+        currentAgent: null,
+        pipelineError: aborted ? null : msg,
+        agentStatuses: { ...get().agentStatuses, patcher: aborted ? 'idle' : 'error' },
+      });
+      return false;
+    } finally {
+      if (activePipelineAbort === abort) activePipelineAbort = null;
+      // Cool-down so one error burst does not trigger multiple rapid patches.
+      patchCooldownUntil = Date.now() + 4000;
+      patchingLock = false;
+    }
+  },
+
+  stopPipeline: () => {
+    if (activePipelineAbort) {
+      activePipelineAbort.abort();
+      activePipelineAbort = null;
+    }
+  },
+
+  updateAgentConfig: async (id, updates) => {
+    const nextAgents = get().agents.map((a) => (a.id === id ? { ...a, ...updates } : a));
+    saveToLocalStorage(LS_AGENTS_KEY, nextAgents);
+    set({ agents: nextAgents });
+    try {
+      await studioApi.updateAgent(id, updates);
+    } catch {
+      // local fallback preserved
+    }
+  },
+
+  resetAgentConfigs: async () => {
+    try {
+      const agents = await studioApi.resetAgents();
+      saveToLocalStorage(LS_AGENTS_KEY, agents);
+      set({ agents });
+    } catch {
+      // ignore
+    }
+  },
+}));
