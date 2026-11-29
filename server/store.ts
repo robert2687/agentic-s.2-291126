@@ -596,12 +596,13 @@ function readDiskStore(): StudioDiskStore {
     }
     const raw = fs.readFileSync(STORE_PATH, 'utf8');
     const parsed = JSON.parse(raw) as Partial<StudioDiskStore>;
+    const storedAgents =
+      Array.isArray(parsed.agents) && parsed.agents.length === 5 ? parsed.agents : null;
+    const untouchedDefaults =
+      storedAgents?.every((agent) => agent.model === getDefaultModel()) ?? false;
     return {
       projects: Array.isArray(parsed.projects) ? parsed.projects : createSeedProjects(),
-      agents:
-        Array.isArray(parsed.agents) && parsed.agents.length === 5
-          ? parsed.agents
-          : getDefaultAgentConfigs(),
+      agents: storedAgents && !untouchedDefaults ? storedAgents : getDefaultAgentConfigs(),
     };
   } catch {
     return {
