@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { Analytics } from '@vercel/analytics/react';
 import { ActiveSessionView } from './components/ActiveSessionView';
 import { ActivityBar } from './components/ActivityBar';
 import { AgentsView } from './components/AgentsView';
@@ -177,6 +178,8 @@ export default function App() {
           }}
         />
       )}
+
+      <Analytics />
     </div>
   );
 }
