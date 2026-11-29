@@ -61,18 +61,27 @@ let patchCooldownUntil = 0;
 
 function mergeProviderModels(
   providerMap: Record<string, string[]> | null | undefined,
-  defaultModel?: string
+  defaultModel?: string,
+  providers?: string[]
 ): Array<{ id: string; label: string }> {
+  // Only advertise models whose provider is configured on the server.
+  const available = providers ? new Set(providers) : null;
   const merged = new Map<string, string>();
+  const add = (id: string, label: string) => {
+    if (!merged.has(id)) merged.set(id, label);
+  };
   for (const m of AVAILABLE_MODELS) {
-    merged.set(m.id, m.label);
+    const provider = getModelProvider(m.id);
+    if (available && !available.has(provider)) continue;
+    add(m.id, m.label);
   }
   if (providerMap) {
     for (const [provider, ids] of Object.entries(providerMap)) {
+      if (available && !available.has(provider)) continue;
       for (const id of ids) {
         const spec = provider === 'gemini' ? id : `${provider}:${id}`;
         if (!merged.has(spec)) {
-          merged.set(
+          add(
             spec,
             provider === 'gemini' ? id : `${provider.toUpperCase()} · ${id}`
           );
@@ -373,7 +382,11 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
       const preferredModel =
         (typeof localStorage !== 'undefined' && localStorage.getItem(LS_MODEL_KEY)) ||
         DEFAULT_MODEL;
-      const availableModels = mergeProviderModels(providerModels, caps.defaultModel);
+      const availableModels = mergeProviderModels(
+        providerModels,
+        caps.defaultModel,
+        caps.providers
+      );
 
       set((s) => ({
         capabilities: caps,

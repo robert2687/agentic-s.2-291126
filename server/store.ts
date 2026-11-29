@@ -15,7 +15,7 @@ interface StudioDiskStore {
 }
 
 export function getDefaultAgentConfigs(): AgentConfig[] {
-  return [
+  const configs: AgentConfig[] = [
     {
       id: 'planner',
       name: 'Planner',
@@ -62,6 +62,12 @@ export function getDefaultAgentConfigs(): AgentConfig[] {
         'You are an Autonomous Reliability Engineer. Inspect the compiler or runtime error stack trace and affected source files, diagnose the exact root cause, and return a minimal, surgical search-and-replace patch that fixes the bug without breaking existing functionality.',
     },
   ];
+
+  // Startup telemetry: log the provider-aware model resolved for each agent.
+  for (const c of configs) {
+    console.log(`[agents] ${c.id} -> ${c.model}`);
+  }
+  return configs;
 }
 
 function createSeedProjects(): ProjectState[] {
@@ -599,7 +605,7 @@ function readDiskStore(): StudioDiskStore {
     const storedAgents =
       Array.isArray(parsed.agents) && parsed.agents.length === 5 ? parsed.agents : null;
     const untouchedDefaults =
-      storedAgents?.every((agent) => agent.model === getDefaultModel()) ?? false;
+      storedAgents?.every((agent) => agent.model === getDefaultModelForAgent(agent.id)) ?? false;
     return {
       projects: Array.isArray(parsed.projects) ? parsed.projects : createSeedProjects(),
       agents: storedAgents && !untouchedDefaults ? storedAgents : getDefaultAgentConfigs(),

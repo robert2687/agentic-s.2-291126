@@ -18,24 +18,80 @@ function ensureProvidersInitialized(): void {
   }
 }
 
+/** NVIDIA-first default model used when no explicit model is configured. */
+export const NVIDIA_DEFAULT_MODEL = 'nvidia:nvidia/nemotron-3-ultra-550b-a55b';
+
+/**
+ * Recommended NVIDIA NIM defaults per agent. Used when the Gemini provider is not configured.
+ * These match the target NVIDIA-first deployment.
+ */
+export const NVIDIA_AGENT_DEFAULTS: Record<AgentId, string> = {
+  planner: 'nvidia:moonshotai/kimi-k3.1-pro',
+  designer: 'nvidia:mistralai/Mistral-Large-4',
+  architect: 'nvidia:moonshotai/kimi-k3.1-pro',
+  coder: 'nvidia:moonshotai/kimi-k3.1-pro',
+  patcher: 'nvidia:mistralai/Mistral-Large-4',
+};
+
+/** Gemini fallbacks per agent (used only when Gemini is configured and NVIDIA is not). */
+export const GEMINI_AGENT_DEFAULTS: Record<AgentId, string> = {
+  planner: 'gemini-4-hydrogen',
+  designer: 'gemini-4-hydrogen',
+  architect: 'gemini-4-hydrogen',
+  coder: 'gemini-4-hydrogen',
+  patcher: 'gemini-4-hydrogen',
+};
+
+/** Per-agent environment variable names for explicit model overrides. */
+export const AGENT_MODEL_ENV: Record<AgentId, string> = {
+  planner: 'MODEL_PLANNER',
+  designer: 'MODEL_DESIGNER',
+  architect: 'MODEL_ARCHITECT',
+  coder: 'MODEL_CODER',
+  patcher: 'MODEL_PATCHER',
+};
+
+/**
+ * Returns the default model for the project root. Provider-aware: never returns a model
+ * from a provider that is not configured. Falls back NVIDIA-first, then Gemini.
+ */
 export function getDefaultModel(): string {
-  return process.env.GEMINI_MODEL?.trim() || 'gemini-4-hydrogen';
+  const configuredGemini = process.env.GEMINI_MODEL?.trim();
+  // Explicit Gemini model only takes effect when the Gemini provider is configured
+  if (configuredGemini && hasProvider('gemini')) return configuredGemini;
+  if (hasProvider('nvidia')) return NVIDIA_DEFAULT_MODEL;
+  if (hasProvider('gemini')) return configuredGemini || 'gemini-4-hydrogen';
+  // No provider configured: best-effort NVIDIA-first default
+  return configuredGemini || NVIDIA_DEFAULT_MODEL;
 }
 
 function getConfiguredEnv(name: string): string | undefined {
   return getEnvironmentValue(`${name}_2`) ?? getEnvironmentValue(name);
 }
 
+/**
+ * Returns the provider-aware default model for a pipeline agent.
+ *
+ * Resolution priority:
+ *  1. explicit per-agent env override (MODEL_*), only if its provider is configured
+ *  2. recommended NVIDIA default (when NVIDIA provider is configured)
+ *  3. Gemini fallback (only when Gemini provider is configured)
+ *  4. best-effort NVIDIA-first default (no provider configured)
+ *
+ * Never selects a model from a provider that is not configured.
+ */
 export function getDefaultModelForAgent(agentId: AgentId): string {
-  const modelSource: Record<AgentId, string> = {
-    planner: 'MODEL_PLANNER',
-    designer: 'MODEL_PLANNER',
-    architect: 'MODEL_ARCHITECT',
-    coder: 'MODEL_ARCHITECT',
-    patcher: 'MODEL_PLANNER',
-  };
-  const configured = getConfiguredEnv(modelSource[agentId]);
-  return configured || getDefaultModel();
+  const envVar = AGENT_MODEL_ENV[agentId];
+  if (envVar) {
+    const configured = getConfiguredEnv(envVar);
+    if (configured) {
+      const { provider } = parseModelSpec(configured);
+      if (hasProvider(provider)) return configured;
+    }
+  }
+  if (hasProvider('nvidia')) return NVIDIA_AGENT_DEFAULTS[agentId];
+  if (hasProvider('gemini')) return GEMINI_AGENT_DEFAULTS[agentId];
+  return NVIDIA_AGENT_DEFAULTS[agentId];
 }
 
 export function hasGeminiApiKey(): boolean {
