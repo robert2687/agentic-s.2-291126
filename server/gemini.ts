@@ -172,6 +172,14 @@ export interface StructuredGeminiOptions<T> {
   responseSchema?: Record<string, unknown>;
   zodSchema: z.ZodType<T>;
   maxRetries?: number;
+  /**
+   * Optional defensive repair applied to the parsed object *before* Zod validation.
+   * Useful for providers (e.g. NVIDIA NIM) that return partially-complete structured JSON
+   * despite a responseSchema. Return the repaired value plus the list of repaired field paths.
+   */
+  repair?: (raw: unknown) => { value: unknown; repairs: string[] };
+  /** Called with the field paths that were auto-repaired before validation succeeded. */
+  onRepair?: (repairs: string[]) => void;
   onUsage?: (usage: { inputTokens: number; outputTokens: number; totalTokens: number }) => void;
 }
 
@@ -220,13 +228,35 @@ export async function generateStructuredJson<T>(
       }
 
       const jsonText = extractJsonText(result.text);
+
+      // Log the raw model response before validation when DEBUG=true.
+      if (process.env.DEBUG === 'true') {
+        console.log(`[llm:DEBUG] RAW model response [${effectiveSpec}]:\n${result.text}`);
+      }
+
       let parsed: unknown;
       try {
         parsed = JSON.parse(jsonText);
       } catch {
         parsed = extractJson(result.text);
       }
-      return options.zodSchema.parse(parsed);
+
+      // Defensive fallback values before Zod validation fails (e.g. NVIDIA NIM models that return
+      // partially-complete structured JSON despite a responseSchema). Validation stays strict: the
+      // repaired value must still conform to zodSchema.
+      let repairs: string[] = [];
+      if (options.repair) {
+        const { value, repairs: r } = options.repair(parsed);
+        parsed = value;
+        repairs = r;
+      }
+
+      const validated = options.zodSchema.parse(parsed);
+      if (repairs.length > 0) {
+        options.onRepair?.(repairs);
+        console.info(`[llm] Structured JSON auto-repaired fields: ${repairs.join(', ')}`);
+      }
+      return validated;
     } catch (err) {
       lastError = err instanceof Error ? err : new Error(String(err));
       if (options.signal?.aborted || isAbortOrFatalError(lastError)) {

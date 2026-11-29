@@ -6,6 +6,7 @@ import {
   GeneratedFilesOutputSchema,
   PatchOutputSchema,
   PrdArtifactSchema,
+  repairDesignSystem,
 } from '../../shared/schemas.js';
 import type {
   AgentConfig,
@@ -238,6 +239,7 @@ function createGraphNodes(
       state,
       makeEvent('designer', 'running', `Synthesizing visual design tokens and component kit...`)
     );
+    let designerRepairs: string[] = [];
 
     try {
       const designSystem = await generateStructuredJson({
@@ -275,6 +277,13 @@ function createGraphNodes(
           },
           required: ['palette', 'typography', 'spacingScale', 'components'],
         },
+        // Defensive repair: NVIDIA NIM models (kimi-k3.1-pro, nemotron-*, nemotron-vl, Mistral-Large-4)
+        // may return partially-complete structured JSON despite a responseSchema. Inject defaults for any
+        // missing/invalid field *before* Zod validation so the pipeline never stops here.
+        repair: (raw) => repairDesignSystem(raw),
+        onRepair: (repairs) => {
+          designerRepairs = repairs;
+        },
         prompt: `PRD:\n${JSON.stringify(state.prd, null, 2)}\nStack: ${state.stack.join(', ')}\nDesign a cohesive, high-contrast dark-slate UI design system${
           state.attachments?.some((a) => a.kind === 'image')
             ? ' matching the visual style and layout of any attached reference images'
@@ -285,7 +294,7 @@ function createGraphNodes(
       const doneEv = makeEvent(
         'designer',
         'done',
-        `Design system ready (${designSystem.components.length} components, primary ${designSystem.palette.primary}).`
+        `Design system ready${designerRepairs.length ? ` · auto-repaired fields: ${designerRepairs.join(', ')}` : ''} (${designSystem.components.length} components, primary ${designSystem.palette.primary}).`
       );
       emit(doneEv);
       logs = [...logs, doneEv];
@@ -294,7 +303,21 @@ function createGraphNodes(
       const msg = err instanceof Error ? err.message : String(err);
       const errEv = makeEvent('designer', 'error', `Visual Designer failed: ${msg}`);
       emit(errEv);
-      throw err;
+      // Last-resort fallback: never let a partially-valid Visual Designer response stop the whole
+      // pipeline. Architect, Coder and Patcher all read state.designSystem, so a fully-populated
+      // fallback lets them continue normally.
+      console.warn('[designer] Repeated validation failures; continuing with fallback design-system defaults.', {
+        reason: msg,
+      });
+      const { value: fallbackDesignSystem } = repairDesignSystem({});
+      const doneEv = makeEvent(
+        'designer',
+        'done',
+        'Design system ready (fallback defaults applied after repeated validation failures).'
+      );
+      emit(doneEv);
+      logs = [...logs, errEv, doneEv];
+      return { designSystem: fallbackDesignSystem, logs };
     }
   };
 

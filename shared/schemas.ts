@@ -45,6 +45,116 @@ export const DesignSystemArtifactSchema = z.object({
   components: z.array(z.string()).min(1),
 });
 
+export type DesignSystemArtifact = z.infer<typeof DesignSystemArtifactSchema>;
+
+/**
+ * Sensible dark-theme defaults used to auto-repair structured responses (e.g. from NVIDIA NIM models)
+ * that omit design tokens even when a responseSchema is provided.
+ *
+ * Strict Zod validation is preserved: these defaults are injected *before* validation, so the
+ * validated object always conforms to DesignSystemArtifactSchema.
+ */
+export const DEFAULT_TYPOGRAPHY: DesignSystemArtifact['typography'] = {
+  displayFont: 'Inter',
+  bodyFont: 'Inter',
+  monoFont: 'JetBrains Mono',
+};
+
+export const DEFAULT_SPACING_SCALE = '4px base grid, 16px card padding, 24px section rhythm';
+
+export const DEFAULT_PALETTE: DesignSystemArtifact['palette'] = {
+  background: '#0f172a', // dark slate background
+  surface: '#1e293b', // slightly lighter surface (high contrast on background)
+  primary: '#38bdf8', // sky-400 primary
+  accent: '#818cf8', // indigo-400 secondary accent
+  text: '#f8fafc', // slate-50 body text (high contrast on dark surfaces)
+};
+
+export const DEFAULT_COMPONENTS: DesignSystemArtifact['components'] = [
+  'Button',
+  'Card',
+  'Input',
+  'Textarea',
+  'Badge',
+  'Label',
+];
+
+/**
+ * Repairs a partially-complete design-system object by injecting defaults for any missing or
+ * invalid fields. Never throws; always returns a fully-populated DesignSystemArtifact.
+ *
+ * Return shape matches the `repair` hook contract in server/gemini.ts: `{ value, repairs }`.
+ */
+export function repairDesignSystem(raw: unknown): { value: DesignSystemArtifact; repairs: string[] } {
+  const repairs: string[] = [];
+  const src =
+    raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+
+  // Palette: fill any missing/invalid field with a high-contrast dark-theme default.
+  const srcPalette =
+    src.palette && typeof src.palette === 'object' && !Array.isArray(src.palette)
+      ? (src.palette as Record<string, unknown>)
+      : {};
+  const palette = { ...DEFAULT_PALETTE };
+  for (const key of ['background', 'surface', 'primary', 'accent', 'text'] as const) {
+    const value = srcPalette[key];
+    if (typeof value === 'string' && value.trim().length > 0) {
+      palette[key] = value; // preserve the model's value
+    } else {
+      palette[key] = DEFAULT_PALETTE[key];
+      repairs.push(`palette.${key}`);
+    }
+  }
+
+  // Typography: inject the full default object when the whole object is missing; otherwise
+  // fill any missing individual fields.
+  const srcTypography =
+    src.typography && typeof src.typography === 'object' && !Array.isArray(src.typography)
+      ? (src.typography as Record<string, unknown>)
+      : {};
+  const typographyMissing =
+    !src.typography || typeof src.typography !== 'object' || Array.isArray(src.typography);
+  const typography = { ...DEFAULT_TYPOGRAPHY };
+  if (typographyMissing) {
+    repairs.push('typography');
+  } else {
+    for (const key of ['displayFont', 'bodyFont', 'monoFont'] as const) {
+      const value = srcTypography[key];
+      if (typeof value === 'string' && value.trim().length > 0) {
+        typography[key] = value; // preserve the model's value
+      } else {
+        typography[key] = DEFAULT_TYPOGRAPHY[key];
+        repairs.push(`typography.${key}`);
+      }
+    }
+  }
+
+  // Spacing scale.
+  let spacingScale = DEFAULT_SPACING_SCALE;
+  if (typeof src.spacingScale === 'string' && src.spacingScale.trim().length > 0) {
+    spacingScale = src.spacingScale;
+  } else {
+    repairs.push('spacingScale');
+  }
+
+  // Components (schema requires at least one item).
+  let components = DEFAULT_COMPONENTS;
+  if (
+    Array.isArray(src.components) &&
+    src.components.length > 0 &&
+    src.components.every((c) => typeof c === 'string' && c.trim().length > 0)
+  ) {
+    components = src.components.filter((c): c is string => typeof c === 'string');
+  } else {
+    repairs.push('components');
+  }
+
+  return {
+    value: { palette, typography, spacingScale, components },
+    repairs,
+  };
+}
+
 export const ArchitectureArtifactSchema = z.object({
   fileTree: z.array(z.string()).min(1),
   dependencies: z.record(z.string(), z.string()),
