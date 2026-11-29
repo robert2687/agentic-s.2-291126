@@ -2,6 +2,7 @@ import type { CompletionRequest, CompletionResult, LLMProvider } from './provide
 
 const BASE_URL = 'https://integrate.api.nvidia.com/v1'; // OpenAI-compatible endpoint
 const MAX_RETRIES = 4;
+const DEFAULT_REQUEST_TIMEOUT_MS = 120_000;
 const NEMOTRON_MODEL = 'nvidia/nemotron-3-ultra-550b-a55b';
 const NEMOTRON_MAX_TOKENS = 16_384;
 
@@ -12,6 +13,13 @@ export const NVIDIA_DEFAULT_MODELS = [
 ];
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+const getRequestTimeoutMs = () => {
+  const configuredTimeout = Number(process.env.NVIDIA_REQUEST_TIMEOUT_MS);
+  return Number.isFinite(configuredTimeout) && configuredTimeout > 0
+    ? configuredTimeout
+    : DEFAULT_REQUEST_TIMEOUT_MS;
+};
 
 /** Reasoning models may emit <think>...</think>; remove it so only the answer remains. */
 const stripThinking = (t: string) => t.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
@@ -66,40 +74,102 @@ export class NvidiaProvider implements LLMProvider {
         payload.response_format = { type: 'json_object' };
       }
 
-      const res = await fetch(`${BASE_URL}/chat/completions`, {
-        method: 'POST',
-        signal: req.signal,
-        headers: {
-          Authorization: `Bearer ${this.apiKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(payload),
+      const requestStart = Date.now();
+      const timeoutMs = getRequestTimeoutMs();
+      const controller = new AbortController();
+      let timedOut = false;
+      let shouldRetry = false;
+      let result: CompletionResult | undefined;
+      const timeout = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, timeoutMs);
+      const abortFromCaller = () => controller.abort(req.signal?.reason);
+      if (req.signal?.aborted) {
+        abortFromCaller();
+      } else {
+        req.signal?.addEventListener('abort', abortFromCaller, { once: true });
+      }
+
+      console.info('[nvidia] request started', {
+        modelId: req.model,
+        requestStart: new Date(requestStart).toISOString(),
+        timeoutMs,
+        attempt: attempt + 1,
       });
 
-      // Free tier is rate limited (about 40 requests/minute): back off and retry.
-      if ((res.status === 429 || res.status >= 500) && attempt < MAX_RETRIES) {
+      try {
+        const res = await fetch(`${BASE_URL}/chat/completions`, {
+          method: 'POST',
+          signal: controller.signal,
+          headers: {
+            Authorization: `Bearer ${this.apiKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(payload),
+        });
+        const headersReceived = Date.now();
+        console.info('[nvidia] response headers received', {
+          modelId: req.model,
+          status: res.status,
+          responseHeadersReceived: new Date(headersReceived).toISOString(),
+          durationMs: headersReceived - requestStart,
+        });
+
+        // Free tier is rate limited (about 40 requests/minute): back off and retry.
+        if ((res.status === 429 || res.status >= 500) && attempt < MAX_RETRIES) {
+          shouldRetry = true;
+        } else if (!res.ok) {
+          throw new Error(`NVIDIA API ${res.status}: ${(await res.text()).slice(0, 500)}`);
+        } else {
+          const data = (await res.json()) as {
+            choices?: Array<{ message?: { content?: string | null } }>;
+            usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
+          };
+          const bodyParsed = Date.now();
+          const text = stripThinking(data.choices?.[0]?.message?.content ?? '');
+          console.info('[nvidia] response body parsed', {
+            modelId: req.model,
+            bodyParsed: new Date(bodyParsed).toISOString(),
+            durationMs: bodyParsed - requestStart,
+            contentLength: text.length,
+          });
+
+          if (!text) {
+            throw new Error('Model returned empty content');
+          }
+
+          result = {
+            text,
+            usage: data.usage
+              ? {
+                  inputTokens: data.usage.prompt_tokens ?? 0,
+                  outputTokens: data.usage.completion_tokens ?? 0,
+                  totalTokens: data.usage.total_tokens ?? 0,
+                }
+              : undefined,
+          };
+        }
+      } catch (error) {
+        if (timedOut) {
+          throw new Error(`NVIDIA request for model ${req.model} timed out after ${timeoutMs} ms`);
+        }
+        throw error;
+      } finally {
+        clearTimeout(timeout);
+        req.signal?.removeEventListener('abort', abortFromCaller);
+        console.info('[nvidia] request finished', {
+          modelId: req.model,
+          totalDurationMs: Date.now() - requestStart,
+          timedOut,
+        });
+      }
+
+      if (shouldRetry) {
         await sleep(2000 * 2 ** attempt);
         continue;
       }
-      if (!res.ok) {
-        throw new Error(`NVIDIA API ${res.status}: ${(await res.text()).slice(0, 500)}`);
-      }
-
-      const data = (await res.json()) as {
-        choices?: Array<{ message?: { content?: string | null } }>;
-        usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
-      };
-
-      return {
-        text: stripThinking(data.choices?.[0]?.message?.content ?? ''),
-        usage: data.usage
-          ? {
-              inputTokens: data.usage.prompt_tokens ?? 0,
-              outputTokens: data.usage.completion_tokens ?? 0,
-              totalTokens: data.usage.total_tokens ?? 0,
-            }
-          : undefined,
-      };
+      if (result) return result;
     }
   }
 
