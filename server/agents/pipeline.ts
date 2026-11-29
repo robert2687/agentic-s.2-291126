@@ -30,6 +30,7 @@ import {
 import { bundleProjectFiles } from '../previewBundler.js';
 import { studioStore } from '../store.js';
 import { isSafePath, parseFiles } from './parse.js';
+import { SHADCN_FILES } from './shadcn.js';
 import { ALLOWED_DEPS, baseTemplate, inferLanguage } from './template.js';
 
 export type EventEmitterFn = (event: AgentEvent) => void;
@@ -118,6 +119,15 @@ function mergeGeneratedWithTemplate(
   const entryExt = parsedMap['src/App.jsx'] && !parsedMap['src/App.tsx'] ? 'jsx' : 'tsx';
   const templateFiles = baseTemplate({ title, extraDeps: safeExtraDeps, entryExt });
   const fileMap = new Map<string, ProjectFile>(templateFiles.map((f) => [f.path, f]));
+
+  for (const [filePath, content] of Object.entries(SHADCN_FILES)) {
+    if (!isSafePath(filePath)) continue;
+    fileMap.set(filePath, {
+      path: filePath,
+      language: inferLanguage(filePath),
+      content,
+    });
+  }
 
   for (const [filePath, content] of Object.entries(parsedMap)) {
     if (!isSafePath(filePath)) continue;
@@ -329,7 +339,7 @@ function createGraphNodes(
           },
           required: ['fileTree', 'dependencies', 'dataModels', 'interfaces'],
         },
-        prompt: `PRD:\n${JSON.stringify(state.prd, null, 2)}\nDesign System:\n${JSON.stringify(state.designSystem, null, 2)}\nDefine a clean modular React + Vite + TypeScript file tree. Keep runtime package imports limited to react, react-dom, lucide-react, clsx, and tailwind-merge.`,
+        prompt: `PRD:\n${JSON.stringify(state.prd, null, 2)}\nDesign System:\n${JSON.stringify(state.designSystem, null, 2)}\nDefine a clean modular React + Vite + TypeScript file tree. Pre-bundled shadcn/ui primitives already exist at src/lib/utils.js and src/components/ui/{button,card,input,textarea,badge,label}.jsx. Keep runtime package imports limited to react, react-dom, lucide-react, clsx, tailwind-merge, class-variance-authority, @radix-ui/react-slot, and zustand.`,
       });
 
       const doneEv = makeEvent(
@@ -366,6 +376,7 @@ No markdown fences, no prose outside <<<FILE: ...>>> blocks.`;
 
     const coderPrompt = `Generate the COMPLETE runnable React + TypeScript + Tailwind application modules under src/.
 Available packages: ${allowedList}. Do NOT import any other external package!
+Pre-bundled shadcn/ui components are already available via @/components/ui/button, @/components/ui/card, @/components/ui/input, @/components/ui/textarea, @/components/ui/badge, @/components/ui/label, and @/lib/utils (cn).
 
 PRD:
 ${JSON.stringify(state.prd, null, 2)}

@@ -160,7 +160,16 @@ if (rootEl) {
 
         // Resolve allowed UI/runtime dependencies from host workspace node_modules
         const barePkg = args.path;
-        const allowedRoots = ['react', 'react-dom', 'lucide-react', 'clsx', 'tailwind-merge', 'zustand'];
+        const allowedRoots = [
+          'react',
+          'react-dom',
+          'lucide-react',
+          'clsx',
+          'tailwind-merge',
+          'zustand',
+          'class-variance-authority',
+          '@radix-ui/react-slot',
+        ];
         if (
           allowedRoots.some((root) => barePkg === root || barePkg.startsWith(`${root}/`))
         ) {
@@ -251,7 +260,28 @@ if (rootEl) {
     try {
       const tailwindIndexPath = require.resolve('tailwindcss/index.css');
       const tailwindIndexCss = fs.readFileSync(tailwindIndexPath, 'utf8');
-      const compiler = await compileTailwind(`@import "tailwindcss";\n${userCssFiles}`, {
+      const shadcnThemeBridge = `@theme inline {
+  --color-border: hsl(var(--border));
+  --color-input: hsl(var(--input));
+  --color-ring: hsl(var(--ring));
+  --color-background: hsl(var(--background));
+  --color-foreground: hsl(var(--foreground));
+  --color-primary: hsl(var(--primary));
+  --color-primary-foreground: hsl(var(--primary-foreground));
+  --color-secondary: hsl(var(--secondary));
+  --color-secondary-foreground: hsl(var(--secondary-foreground));
+  --color-destructive: hsl(var(--destructive));
+  --color-destructive-foreground: hsl(var(--destructive-foreground));
+  --color-muted: hsl(var(--muted));
+  --color-muted-foreground: hsl(var(--muted-foreground));
+  --color-accent: hsl(var(--accent));
+  --color-accent-foreground: hsl(var(--accent-foreground));
+  --color-card: hsl(var(--card));
+  --color-card-foreground: hsl(var(--card-foreground));
+}`;
+      const compiler = await compileTailwind(
+        `@import "tailwindcss";\n${shadcnThemeBridge}\n${userCssFiles}`,
+        {
         loadStylesheet: async (id: string, base: string) => {
           if (id === 'tailwindcss') {
             return { path: id, base, content: tailwindIndexCss };
