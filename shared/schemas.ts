@@ -28,6 +28,49 @@ export const PrdArtifactSchema = z.object({
   constraints: z.array(z.string()).min(1),
 });
 
+export type PrdArtifact = z.infer<typeof PrdArtifactSchema>;
+
+/**
+ * Repairs the Planner fields known to be omitted by some structured-output models.
+ * Other PRD fields remain untouched and are still enforced by PrdArtifactSchema.
+ */
+export function repairPrd(raw: unknown): { value: unknown; repairs: string[] } {
+  const repairs: string[] = [];
+  const src =
+    raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+
+  const appName = typeof src.appName === 'string' && src.appName.trim() ? src.appName : undefined;
+  const tagline = typeof src.tagline === 'string' && src.tagline.trim() ? src.tagline : undefined;
+  const summary = typeof src.summary === 'string' && src.summary.trim() ? src.summary : undefined;
+  const userFlows =
+    Array.isArray(src.userFlows) &&
+    src.userFlows.length > 0 &&
+    src.userFlows.every((flow) => typeof flow === 'string' && flow.trim().length > 0)
+      ? src.userFlows
+      : undefined;
+
+  if (appName === undefined) repairs.push('appName');
+  if (tagline === undefined) repairs.push('tagline');
+  if (summary === undefined) repairs.push('summary');
+  if (userFlows === undefined) repairs.push('userFlows');
+
+  return {
+    value: {
+      ...src,
+      appName: appName ?? 'Generated Application',
+      tagline: tagline ?? 'AI-generated application',
+      summary: summary ?? 'Application generated from user requirements.',
+      userFlows:
+        userFlows ?? [
+          'User opens application',
+          'User completes primary workflow',
+          'System stores and presents results',
+        ],
+    },
+    repairs,
+  };
+}
+
 export const DesignSystemArtifactSchema = z.object({
   palette: z.object({
     background: z.string(),
