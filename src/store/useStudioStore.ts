@@ -40,6 +40,10 @@ export const AVAILABLE_MODELS = [
     id: 'nvidia:nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
     label: 'NVIDIA Nemotron 3 Nano Omni 30B',
   },
+  {
+    id: 'nvidia:moonshotai/kimi-k3.1-pro',
+    label: 'NVIDIA Kimi K3.1 Pro (Vision + Reasoning)',
+  },
 ];
 
 const DEFAULT_AGENT_STATUSES: Record<AgentId, AgentStatus> = {

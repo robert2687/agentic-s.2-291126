@@ -31,13 +31,20 @@ export class NvidiaProvider implements LLMProvider {
     );
 
     for (let attempt = 0; ; attempt++) {
+      const isKimiK31 = req.model === 'moonshotai/kimi-k3.1-pro';
       const payload: Record<string, unknown> = {
         model: req.model,
         messages,
         temperature: req.temperature ?? 0.4,
-        max_tokens: req.maxTokens ?? 16000,
+        max_tokens: isKimiK31
+          ? Math.min(req.maxTokens ?? 16384, 16384)
+          : (req.maxTokens ?? 16000),
         stream: false,
       };
+
+      if (isKimiK31) {
+        payload.reasoning_effort = 'low';
+      }
 
       if (req.responseMimeType === 'application/json') {
         payload.response_format = { type: 'json_object' };
