@@ -20,6 +20,7 @@ import {
   runRefinementPipeline,
 } from './server/agents/pipeline.js';
 import { getDefaultModel, hasGeminiApiKey, hasNvidiaApiKey } from './server/gemini.js';
+import { githubRouter } from './server/github/routes.js';
 import { getProvider, initProviders, listProviderIds } from './server/llm/registry.js';
 import { bundleProjectFiles } from './server/previewBundler.js';
 import { hasSupabaseConfig, studioStore } from './server/store.js';
@@ -93,7 +94,7 @@ async function startServer() {
     })
   );
 
-  app.use(express.json({ limit: '16mb' }));
+  app.use(express.json({ limit: '25mb' })); // push sends the whole project (base64 for images)
 
   // Rate limit API endpoints (stricter limit on LLM pipeline routes to protect API keys & quotas)
   const apiLimiter = rateLimit({
@@ -312,6 +313,8 @@ async function startServer() {
       if (!res.writableEnded) res.end();
     }
   });
+
+  app.use('/api/github', githubRouter);
 
   const httpServer = http.createServer(app);
 

@@ -229,7 +229,9 @@ export function PreviewFrame({ project }: { project: ProjectState }) {
         fileMap['package.json']
       );
 
-      if (sameProject && samePackageJson && webContainerUrl) {
+      const hasDeletions = Object.keys(prevSnapshot).some((p) => !(p in fileMap));
+
+      if (sameProject && samePackageJson && webContainerUrl && !hasDeletions) {
         const changed: ProjectFiles = {};
         for (const [path, content] of Object.entries(fileMap)) {
           if (!areFileContentsEqual(prevSnapshot[path], content)) {

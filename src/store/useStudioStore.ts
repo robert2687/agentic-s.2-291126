@@ -175,6 +175,10 @@ interface StudioStore {
     projectName: string,
     sourceLabel?: string
   ) => Promise<void>;
+  replaceActiveProjectFiles: (
+    files: ProjectFiles,
+    sourceLabel?: string
+  ) => Promise<void>;
 
   updateActiveFile: (path: string, content: string) => void;
   addProjectAssets: (files: FileList | File[]) => Promise<string[]>;
@@ -546,6 +550,51 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 
     try {
       await studioApi.saveProject(newProject);
+    } catch {
+      // offline fallback already persisted
+    }
+  },
+
+  replaceActiveProjectFiles: async (files, sourceLabel = 'GitHub Pull') => {
+    const { projects, activeProjectId } = get();
+    if (!activeProjectId) {
+      await get().importProjectFromFiles(files, sourceLabel, sourceLabel);
+      return;
+    }
+    const nextFiles = toProjectFileArray(files);
+    const now = new Date().toISOString();
+    let updatedProject: ProjectState | null = null;
+
+    const nextProjects = projects.map((p) => {
+      if (p.id !== activeProjectId) return p;
+      const existingVersions = p.versions ?? [];
+      const snap = makeVersion(
+        nextFiles,
+        `v${existingVersions.length + 1} · Pulled (${sourceLabel})`,
+        'user'
+      );
+      updatedProject = {
+        ...p,
+        files: nextFiles,
+        versions: [snap, ...existingVersions].slice(0, 25),
+        updatedAt: now,
+      };
+      return updatedProject;
+    });
+
+    if (!updatedProject) return;
+    saveToLocalStorage(LS_PROJECTS_KEY, nextProjects);
+    set({
+      projects: nextProjects,
+      problems: [],
+    });
+    get().appendTerminalLine(
+      `\x1b[36m[pull]\x1b[0m Replaced workspace files (${nextFiles.length} files) from ${sourceLabel}.`
+    );
+    get().appendOutputLine(`Pulled ${nextFiles.length} files from ${sourceLabel}.`);
+
+    try {
+      await studioApi.saveProject(updatedProject);
     } catch {
       // offline fallback already persisted
     }

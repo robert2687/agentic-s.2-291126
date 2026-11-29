@@ -3,6 +3,7 @@ import {
   AlertCircle,
   ArrowRight,
   Database,
+  Github,
   Globe,
   ShieldCheck,
   Wrench,
@@ -12,8 +13,9 @@ import { type Attachment } from '../lib/attachments';
 import { cn } from '../lib/utils';
 import { useStudioStore } from '../store/useStudioStore';
 import { AttachmentBar, type AttachmentBarHandle } from './AttachmentBar';
+import { GitHubPanel } from './GitHubPanel';
 import { ProjectToolbar } from './ProjectToolbar';
-import { Button, Card, Textarea } from './ui/primitives';
+import { Button, Card, Modal, Textarea } from './ui/primitives';
 
 const STACK_OPTIONS = ['React', 'Tailwind', 'shadcn/ui'];
 
@@ -43,6 +45,7 @@ export function HomeView() {
   const [model, setModel] = useState(defaultModel);
   const [exampleIdx, setExampleIdx] = useState(0);
   const [importError, setImportError] = useState<string | null>(null);
+  const [githubModalOpen, setGithubModalOpen] = useState(false);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
 
   const attachmentBarRef = useRef<AttachmentBarHandle>(null);
@@ -83,21 +86,33 @@ export function HomeView() {
           </p>
         </div>
 
-        <ProjectToolbar
-          files={{}}
-          projectName="agentic-project"
-          showExport={false}
-          disabled={isPipelineRunning}
-          onImport={(files, meta) => {
-            setImportError(null);
-            void importProjectFromFiles(
-              files,
-              meta?.name ?? '',
-              meta?.source ?? 'Local Archive'
-            );
-          }}
-          onError={setImportError}
-        />
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <ProjectToolbar
+            files={{}}
+            projectName="agentic-project"
+            showExport={false}
+            disabled={isPipelineRunning}
+            onImport={(files, meta) => {
+              setImportError(null);
+              void importProjectFromFiles(
+                files,
+                meta?.name ?? '',
+                meta?.source ?? 'Local Archive'
+              );
+            }}
+            onError={setImportError}
+          />
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={isPipelineRunning}
+            onClick={() => setGithubModalOpen(true)}
+          >
+            <Github className="w-3.5 h-3.5" />
+            Clone GitHub
+          </Button>
+        </div>
       </header>
 
       {importError && (
@@ -288,6 +303,17 @@ export function HomeView() {
           })}
         </div>
       </section>
+      <Modal
+        open={githubModalOpen}
+        onClose={() => setGithubModalOpen(false)}
+        title="Clone from GitHub"
+        description="Import a Vite or React repository from GitHub directly into a live engineering session."
+      >
+        <GitHubPanel
+          initialTab="clone"
+          onCloned={() => setGithubModalOpen(false)}
+        />
+      </Modal>
     </div>
   );
 }

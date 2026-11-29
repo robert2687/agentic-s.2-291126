@@ -3,6 +3,7 @@ import {
   AlertCircle,
   Download,
   FolderOpen,
+  Github,
   Plus,
   Search,
   Trash2,
@@ -12,8 +13,9 @@ import { exportZip } from '../lib/projectIO';
 import { formatRelativeTime } from '../lib/utils';
 import { toProjectFiles } from '../services/webcontainer';
 import { useStudioStore } from '../store/useStudioStore';
+import { GitHubPanel } from './GitHubPanel';
 import { ProjectToolbar } from './ProjectToolbar';
-import { Badge, Button, Card, Input } from './ui/primitives';
+import { Badge, Button, Card, Input, Modal } from './ui/primitives';
 
 const STATUS_BADGE_VARIANT: Record<ProjectStatus, 'success' | 'warning' | 'info' | 'danger'> = {
   Live: 'success',
@@ -31,6 +33,7 @@ export function ProjectsView() {
 
   const [query, setQuery] = useState('');
   const [importError, setImportError] = useState<string | null>(null);
+  const [githubModalOpen, setGithubModalOpen] = useState(false);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -70,6 +73,11 @@ export function ProjectsView() {
             }}
             onError={setImportError}
           />
+
+          <Button variant="outline" size="md" onClick={() => setGithubModalOpen(true)}>
+            <Github className="w-4 h-4" />
+            Clone GitHub
+          </Button>
 
           <Button variant="primary" size="md" onClick={() => setActiveNav('home')}>
             <Plus className="w-4 h-4" />
@@ -178,6 +186,17 @@ export function ProjectsView() {
           ))}
         </div>
       )}
+      <Modal
+        open={githubModalOpen}
+        onClose={() => setGithubModalOpen(false)}
+        title="Clone from GitHub"
+        description="Import a Vite or React repository from GitHub into Agentic Studio."
+      >
+        <GitHubPanel
+          initialTab="clone"
+          onCloned={() => setGithubModalOpen(false)}
+        />
+      </Modal>
     </div>
   );
 }

@@ -12,6 +12,7 @@ import {
   FileCode2,
   FilePlus2,
   FlaskConical,
+  Github,
   History,
   ImagePlus,
   Loader2,
@@ -30,6 +31,7 @@ import { useLayoutStore as useWorkbenchUiStore } from '../store/useLayoutStore';
 import { useStudioStore } from '../store/useStudioStore';
 import { CodeEditorPanel } from './CodeEditorPanel';
 import { FileVersionHistorySidebar } from './FileVersionHistorySidebar';
+import { GitHubPanel } from './GitHubPanel';
 import { PreviewFrame } from './PreviewFrame';
 import { ProjectToolbar } from './ProjectToolbar';
 import { TerminalPanel } from './TerminalPanel';
@@ -82,6 +84,7 @@ export function ActiveSessionView() {
   const updateActiveFile = useStudioStore((s) => s.updateActiveFile);
   const addProjectAssets = useStudioStore((s) => s.addProjectAssets);
   const importProjectFromFiles = useStudioStore((s) => s.importProjectFromFiles);
+  const replaceActiveProjectFiles = useStudioStore((s) => s.replaceActiveProjectFiles);
 
   const open = useLayoutStore((s) => s.open);
   const zen = useLayoutStore((s) => s.zen);
@@ -101,6 +104,7 @@ export function ActiveSessionView() {
   const assetUploadRef = useRef<HTMLInputElement>(null);
   const [streamTab, setStreamTab] = useState<'stream' | 'artifacts'>('stream');
   const [promptModalOpen, setPromptModalOpen] = useState(false);
+  const [githubModalOpen, setGithubModalOpen] = useState(false);
   const [selectedAgentForEdit, setSelectedAgentForEdit] = useState<AgentId>('coder');
   const [promptDraft, setPromptDraft] = useState('');
   const [savedNotice, setSavedNotice] = useState(false);
@@ -109,6 +113,11 @@ export function ActiveSessionView() {
   const activeProject = useMemo(
     () => projects.find((p) => p.id === activeProjectId) ?? projects[0] ?? null,
     [projects, activeProjectId]
+  );
+
+  const activeProjectFiles = useMemo(
+    () => (activeProject ? toProjectFiles(activeProject.files) : {}),
+    [activeProject?.files]
   );
 
   const openSystemPromptEditor = () => {
@@ -645,6 +654,17 @@ export function ActiveSessionView() {
               onError={setToolbarError}
             />
 
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={isPipelineRunning}
+              onClick={() => setGithubModalOpen(true)}
+              title="Clone from GitHub or commit & open a Pull Request"
+            >
+              <Github className="w-3.5 h-3.5" />
+              GitHub
+            </Button>
+
             <Button variant="secondary" size="sm" onClick={handleSaveProject}>
               <Save className="w-3.5 h-3.5" />
               {savedNotice ? 'Saved' : 'Save'}
@@ -762,6 +782,34 @@ export function ActiveSessionView() {
             </Button>
           </div>
         </div>
+      </Modal>
+
+      {/* GitHub Clone / Commit / PR Modal */}
+      <Modal
+        open={githubModalOpen}
+        onClose={() => setGithubModalOpen(false)}
+        title="GitHub Repository Sync"
+        description="Clone a repository into a live session or commit changes and open a Pull Request."
+      >
+        <GitHubPanel
+          files={activeProjectFiles}
+          projectName={activeProject.name}
+          onLoad={async (loadedFiles, meta) => {
+            if (meta?.mode === 'pull') {
+              await replaceActiveProjectFiles(
+                loadedFiles,
+                `${meta.repo}@${meta.branch}`
+              );
+            } else {
+              await importProjectFromFiles(
+                loadedFiles,
+                meta?.repo || activeProject.name,
+                meta ? `GitHub (${meta.branch})` : 'GitHub'
+              );
+            }
+          }}
+          onCloned={() => setGithubModalOpen(false)}
+        />
       </Modal>
     </div>
   );

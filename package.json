@@ -17,6 +17,7 @@
     "@langchain/core": "^1.5.1",
     "@langchain/langgraph": "^1.7.5",
     "@monaco-editor/react": "^4.7.0",
+    "@octokit/rest": "^22.0.1",
     "@tailwindcss/vite": "^4.3.3",
     "@types/cors": "^2.8.19",
     "@vitejs/plugin-react": "^6.1.1",
