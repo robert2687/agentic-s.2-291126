@@ -2,17 +2,19 @@ import type { ProjectFile } from '../../shared/types.js';
 
 /** Packages the Planner/Architect may request. Anything else is dropped for safe bundling. */
 export const ALLOWED_DEPS: Record<string, string> = {
-  'lucide-react': '^0.546.0',
+  'lucide-react': '^0.460.0',
+  zustand: '^5.0.0',
   clsx: '^2.1.1',
   'tailwind-merge': '^3.7.1',
-  zustand: '^5.1.0',
 };
 
 /** Files the model must never overwrite so generated projects stay bootable. */
 export const PROTECTED = new Set([
   'package.json',
-  'vite.config.ts',
   'vite.config.js',
+  'vite.config.ts',
+  'postcss.config.js',
+  'tailwind.config.js',
   'index.html',
   'src/main.tsx',
   'src/main.jsx',
@@ -47,12 +49,13 @@ function escapeHtmlTitle(title: string): string {
 }
 
 /**
- * Fixed, known-good Vite + React + Tailwind v4 template.
- * Works seamlessly in both the server esbuild preview bundler and WebContainers.
+ * Fixed, known-good Vite 5 + React 18 + Tailwind v3 (pure JS) template.
+ * Runs reliably in WebContainer (without native Oxide binaries) and in the instant esbuild bundler.
  */
 export function baseTemplate(options?: {
   title?: string;
   extraDeps?: Record<string, string>;
+  entryExt?: 'tsx' | 'jsx';
 }): ProjectFile[] {
   const safeTitle = escapeHtmlTitle(options?.title?.trim() || 'Generated App');
   const slug =
@@ -61,9 +64,10 @@ export function baseTemplate(options?: {
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-|-$/g, '') || 'generated-app';
 
+  const ext = options?.entryExt ?? 'tsx';
   const deps: Record<string, string> = {
-    react: '^19.0.1',
-    'react-dom': '^19.0.1',
+    react: '^18.3.1',
+    'react-dom': '^18.3.1',
     'lucide-react': ALLOWED_DEPS['lucide-react'],
     ...options?.extraDeps,
   };
@@ -79,15 +83,16 @@ export function baseTemplate(options?: {
           version: '1.0.0',
           type: 'module',
           scripts: {
-            dev: 'vite --host --port 5173',
+            dev: 'vite --host',
             build: 'vite build',
           },
           dependencies: deps,
           devDependencies: {
-            vite: '^6.2.0',
-            '@vitejs/plugin-react': '^4.3.4',
-            tailwindcss: '^4.0.0',
-            '@tailwindcss/vite': '^4.0.0',
+            vite: '^5.4.0',
+            '@vitejs/plugin-react': '^4.3.0',
+            tailwindcss: '^3.4.0',
+            postcss: '^8.4.0',
+            autoprefixer: '^10.4.0',
           },
         },
         null,
@@ -95,15 +100,35 @@ export function baseTemplate(options?: {
       ),
     },
     {
-      path: 'vite.config.ts',
-      language: 'typescript',
-      content: `import { defineConfig } from 'vite';
-import react from '@vitejs/plugin-react';
-import tailwindcss from '@tailwindcss/vite';
+      path: 'vite.config.js',
+      language: 'javascript',
+      content: `import { defineConfig } from "vite";
+import react from "@vitejs/plugin-react";
 
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [react()],
 });
+`,
+    },
+    {
+      path: 'postcss.config.js',
+      language: 'javascript',
+      content: `export default {
+  plugins: {
+    tailwindcss: {},
+    autoprefixer: {},
+  },
+};
+`,
+    },
+    {
+      path: 'tailwind.config.js',
+      language: 'javascript',
+      content: `export default {
+  content: ["./index.html", "./src/**/*.{js,jsx,ts,tsx}"],
+  theme: { extend: {} },
+  plugins: [],
+};
 `,
     },
     {
@@ -118,7 +143,7 @@ export default defineConfig({
   </head>
   <body class="bg-slate-950 text-slate-100 antialiased">
     <div id="root"></div>
-    <script type="module" src="/src/main.tsx"></script>
+    <script type="module" src="/src/main.${ext}"></script>
   </body>
 </html>
 `,
@@ -126,17 +151,26 @@ export default defineConfig({
     {
       path: 'src/index.css',
       language: 'css',
-      content: `@import "tailwindcss";\n\nbody {\n  font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;\n}\n`,
+      content: `@tailwind base;\n@tailwind components;\n@tailwind utilities;\nbody { @apply bg-slate-950 text-slate-100; }\n`,
     },
     {
-      path: 'src/main.tsx',
-      language: 'typescript',
-      content: `import React from 'react';
-import { createRoot } from 'react-dom/client';
-import App from './App';
-import './index.css';
+      path: `src/main.${ext}`,
+      language: ext === 'jsx' ? 'javascript' : 'typescript',
+      content:
+        ext === 'jsx'
+          ? `import React from "react";
+import { createRoot } from "react-dom/client";
+import App from "./App.jsx";
+import "./index.css";
 
-createRoot(document.getElementById('root')!).render(
+createRoot(document.getElementById("root")).render(<App />);
+`
+          : `import React from "react";
+import { createRoot } from "react-dom/client";
+import App from "./App";
+import "./index.css";
+
+createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     <App />
   </React.StrictMode>

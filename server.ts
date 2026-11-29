@@ -93,9 +93,9 @@ async function startServer() {
     })
   );
 
-  app.use(express.json({ limit: '4mb' }));
+  app.use(express.json({ limit: '16mb' }));
 
-  // Rate limit API endpoints
+  // Rate limit API endpoints (stricter limit on LLM pipeline routes to protect API keys & quotas)
   const apiLimiter = rateLimit({
     windowMs: 60 * 1000,
     max: 120,
@@ -103,7 +103,15 @@ async function startServer() {
     legacyHeaders: false,
     message: { error: 'Too many requests. Please wait a moment before retrying.' },
   });
+  const pipelineLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: 20,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'LLM pipeline rate limit exceeded. Please wait a minute before retrying.' },
+  });
   app.use('/api', apiLimiter);
+  app.use('/api/pipeline', pipelineLimiter);
 
   // Health & capabilities (never returns API keys or secrets)
   app.get('/api/health', (_req: Request, res: Response) => {

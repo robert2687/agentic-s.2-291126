@@ -1,8 +1,23 @@
 import { WebContainer, type FileSystemTree, type WebContainerProcess } from '@webcontainer/api';
 import type { ProjectFile } from '../../shared/types';
 
-/** Flat file map the Coder agent produces: { "src/App.tsx": "..." } */
-export type ProjectFiles = Record<string, string>;
+/** Text files are strings, binary files (images) are Uint8Array. Both are accepted by mount()/writeFile(). */
+export type ProjectFiles = Record<string, string | Uint8Array>;
+
+export function areFileContentsEqual(
+  a: string | Uint8Array | undefined,
+  b: string | Uint8Array | undefined
+): boolean {
+  if (a === b) return true;
+  if (a instanceof Uint8Array && b instanceof Uint8Array) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (a[i] !== b[i]) return false;
+    }
+    return true;
+  }
+  return false;
+}
 
 export interface RuntimeCallbacks {
   onOutput: (chunk: string) => void;                   // pipe to xterm / Agent Stream
@@ -38,12 +53,30 @@ export function isRuntimeSupported(): boolean {
   );
 }
 
+const BINARY_ASSET_EXT_RE = /\.(png|jpe?g|gif|webp|ico|bmp|avif|woff2?|ttf|otf|wasm)$/i;
+
+function decodeDataUriIfBinary(path: string, content: string): string | Uint8Array {
+  if (!BINARY_ASSET_EXT_RE.test(path)) return content;
+  const match = /^data:[^;]+;base64,([A-Za-z0-9+/=]+)$/.exec(content.trim());
+  if (!match) return content;
+  try {
+    const binary = atob(match[1]);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return bytes;
+  } catch {
+    return content;
+  }
+}
+
 /** Convert ProjectFile[] array into flat ProjectFiles map. */
 export function toProjectFiles(files: ProjectFile[]): ProjectFiles {
   const map: ProjectFiles = {};
   for (const file of files) {
     const clean = file.path.replace(/^\/+/, '');
-    if (clean) map[clean] = file.content;
+    if (clean) map[clean] = decodeDataUriIfBinary(clean, file.content);
   }
   return map;
 }

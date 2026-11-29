@@ -1,8 +1,18 @@
-import React, { useState } from 'react';
-import { ArrowRight, Database, Globe, ShieldCheck, Wrench } from 'lucide-react';
+import React, { useRef, useState } from 'react';
+import {
+  AlertCircle,
+  ArrowRight,
+  Database,
+  Globe,
+  ShieldCheck,
+  Wrench,
+} from 'lucide-react';
 import { STARTER_TEMPLATES } from '../data/templates';
+import { type Attachment } from '../lib/attachments';
 import { cn } from '../lib/utils';
 import { useStudioStore } from '../store/useStudioStore';
+import { AttachmentBar, type AttachmentBarHandle } from './AttachmentBar';
+import { ProjectToolbar } from './ProjectToolbar';
 import { Button, Card, Textarea } from './ui/primitives';
 
 const STACK_OPTIONS = ['React', 'Tailwind', 'shadcn/ui'];
@@ -25,12 +35,17 @@ export function HomeView() {
   const generateApp = useStudioStore((s) => s.generateApp);
   const stopPipeline = useStudioStore((s) => s.stopPipeline);
   const createProjectFromTemplate = useStudioStore((s) => s.createProjectFromTemplate);
+  const importProjectFromFiles = useStudioStore((s) => s.importProjectFromFiles);
   const isPipelineRunning = useStudioStore((s) => s.isPipelineRunning);
 
   const [prompt, setPrompt] = useState('');
   const [selectedStack, setSelectedStack] = useState<string[]>(['React', 'Tailwind', 'shadcn/ui']);
   const [model, setModel] = useState(defaultModel);
   const [exampleIdx, setExampleIdx] = useState(0);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
+
+  const attachmentBarRef = useRef<AttachmentBarHandle>(null);
 
   const toggleStack = (chip: string) => {
     setSelectedStack((prev) => {
@@ -49,21 +64,57 @@ export function HomeView() {
   const handleGenerate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!prompt.trim() || isPipelineRunning) return;
-    await generateApp(prompt.trim(), selectedStack, model);
+    const currentAttachments = attachments;
+    setAttachments([]);
+    await generateApp(prompt.trim(), selectedStack, model, currentAttachments);
   };
 
   return (
     <div className="min-h-full p-6 lg:p-10 max-w-5xl mx-auto space-y-8">
       {/* Header */}
-      <header className="space-y-2">
-        <h1 className="text-3xl sm:text-4xl font-semibold tracking-tight text-slate-900 dark:text-white text-balance">
-          How do you want to start?
-        </h1>
-        <p className="text-sm sm:text-base text-slate-600 dark:text-slate-400 max-w-2xl">
-          Describe an application in natural language. Five specialized LangGraph agents will plan,
-          design, architect, generate, and verify a running build.
-        </p>
+      <header className="flex flex-wrap items-end justify-between gap-4">
+        <div className="space-y-2">
+          <h1 className="text-3xl sm:text-4xl font-semibold tracking-tight text-slate-900 dark:text-white text-balance">
+            How do you want to start?
+          </h1>
+          <p className="text-sm sm:text-base text-slate-600 dark:text-slate-400 max-w-2xl">
+            Describe an application in natural language. Five specialized LangGraph agents will plan,
+            design, architect, generate, and verify a running build.
+          </p>
+        </div>
+
+        <ProjectToolbar
+          files={{}}
+          projectName="agentic-project"
+          showExport={false}
+          disabled={isPipelineRunning}
+          onImport={(files, meta) => {
+            setImportError(null);
+            void importProjectFromFiles(
+              files,
+              meta?.name ?? '',
+              meta?.source ?? 'Local Archive'
+            );
+          }}
+          onError={setImportError}
+        />
       </header>
+
+      {importError && (
+        <div className="rounded-lg bg-rose-950/50 border border-rose-800/70 px-4 py-3 flex items-center justify-between gap-3 text-xs text-rose-200">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+            <span>{importError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setImportError(null)}
+            className="text-rose-300 hover:text-white cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* Self-Healing Patcher Notice Banner */}
       <div className="rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 flex items-start gap-3">
@@ -83,7 +134,7 @@ export function HomeView() {
       {/* Main Prompt Composer */}
       <form onSubmit={handleGenerate}>
         <Card className="p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center justify-between gap-4">
             <label
               htmlFor="app-prompt-input"
               className="text-xs font-medium text-slate-500 dark:text-slate-400"
@@ -93,7 +144,7 @@ export function HomeView() {
             <button
               type="button"
               onClick={handleTryExample}
-              className="px-2.5 py-1 rounded text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-blue-600 dark:text-blue-400 border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer whitespace-nowrap"
+              className="px-2.5 py-1 rounded text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-blue-600 dark:text-blue-400 border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer"
             >
               Try Example
             </button>
@@ -104,8 +155,21 @@ export function HomeView() {
             rows={5}
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
-            placeholder="Describe the screens, data tables, interactions, and workflows you want engineered..."
+            onPaste={(e) => {
+              const files = Array.from(e.clipboardData.files);
+              if (files.length) {
+                e.preventDefault();
+                void attachmentBarRef.current?.addFiles(files);
+              }
+            }}
+            placeholder="Describe the screens, data tables, interactions, and workflows you want engineered (or paste/drop screenshots, specs, CSV/JSON files)..."
             className="text-sm sm:text-base resize-y min-h-[130px]"
+          />
+
+          <AttachmentBar
+            ref={attachmentBarRef}
+            items={attachments}
+            onChange={setAttachments}
           />
 
           <div className="flex flex-wrap items-center justify-between gap-4 pt-1">

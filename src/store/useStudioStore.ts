@@ -4,6 +4,7 @@ import type {
   AgentEvent,
   AgentId,
   AgentStatus,
+  AttachmentPayload,
   NavSection,
   ProjectFile,
   ProjectState,
@@ -12,7 +13,9 @@ import type {
   TemplateItem,
 } from '../../shared/types';
 import { STARTER_TEMPLATES } from '../data/templates';
+import { toProjectFileArray } from '../lib/projectIO';
 import { studioApi } from '../services/api';
+import type { ProjectFiles } from '../services/webcontainer';
 
 const LS_PROJECTS_KEY = 'agentic-studio:projects';
 const LS_AGENTS_KEY = 'agentic-studio:agents';
@@ -111,6 +114,12 @@ function makeVersion(
   };
 }
 
+function filesMatchSnapshot(a: ProjectFile[], b: ProjectFile[] | undefined): boolean {
+  if (!b || a.length !== b.length) return false;
+  const byPath = new Map(b.map((f) => [f.path, f.content]));
+  return a.every((f) => byPath.get(f.path) === f.content);
+}
+
 interface StudioStore {
   activeNav: NavSection;
   sidebarCollapsed: boolean;
@@ -154,14 +163,28 @@ interface StudioStore {
   deleteProject: (projectId: string) => Promise<void>;
   saveActiveProject: () => Promise<void>;
   createProjectFromTemplate: (template: TemplateItem) => Promise<void>;
+  importProjectFromFiles: (
+    files: ProjectFiles,
+    projectName: string,
+    sourceLabel?: string
+  ) => Promise<void>;
 
   updateActiveFile: (path: string, content: string) => void;
   setActiveProjectModel: (model: string) => void;
   createSnapshot: (label?: string, authorAgent?: AgentId | 'user') => void;
   restoreSnapshot: (versionId: string) => void;
+  restoreFileSnapshot: (versionId: string, filePath: string) => void;
 
-  generateApp: (prompt: string, stack: string[], model?: string) => Promise<void>;
-  refineActiveApp: (refinementPrompt: string) => Promise<void>;
+  generateApp: (
+    prompt: string,
+    stack: string[],
+    model?: string,
+    attachments?: AttachmentPayload[]
+  ) => Promise<void>;
+  refineActiveApp: (
+    refinementPrompt: string,
+    attachments?: AttachmentPayload[]
+  ) => Promise<void>;
   triggerPatcher: (
     errorMessage: string,
     stackTrace?: string,
@@ -445,6 +468,81 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
     }
   },
 
+  importProjectFromFiles: async (files, projectName, sourceLabel = 'Local Archive') => {
+    const now = new Date().toISOString();
+    const id = `proj-${Date.now().toString(36)}`;
+    const projectFiles = toProjectFileArray(files);
+
+    let inferredName = projectName.trim() || 'Imported Project';
+    const stack: string[] = ['React', 'Vite'];
+    const rawPkg = files['package.json'];
+    if (typeof rawPkg === 'string') {
+      try {
+        const pkg = JSON.parse(rawPkg) as {
+          name?: string;
+          dependencies?: Record<string, string>;
+          devDependencies?: Record<string, string>;
+        };
+        if (pkg.name && pkg.name !== 'generated-app' && !projectName.trim()) {
+          inferredName = pkg.name;
+        }
+        const allDeps = { ...pkg.dependencies, ...pkg.devDependencies };
+        if (allDeps.tailwindcss) stack.push('Tailwind');
+        if (allDeps.typescript) stack.push('TypeScript');
+      } catch {
+        // ignore invalid package.json metadata
+      }
+    }
+
+    const newProject: ProjectState = {
+      id,
+      name: inferredName,
+      description: `Imported from ${sourceLabel} (${projectFiles.length} files).`,
+      prompt: `Imported project "${inferredName}"`,
+      stack,
+      model: get().defaultModel,
+      status: 'Live',
+      createdAt: now,
+      updatedAt: now,
+      files: projectFiles,
+      versions: [makeVersion(projectFiles, `v1 · Imported (${sourceLabel})`, 'user')],
+      usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0, estimatedCostUsd: 0 },
+      logs: [
+        {
+          id: `evt-imp-${Date.now()}`,
+          agent: 'coder',
+          status: 'done',
+          message: `Imported "${inferredName}" from ${sourceLabel} (${projectFiles.length} files).`,
+          timestamp: now,
+          filesChanged: projectFiles.slice(0, 12).map((f) => f.path),
+        },
+      ],
+      retryCount: 0,
+    };
+
+    const nextProjects = [newProject, ...get().projects];
+    saveToLocalStorage(LS_PROJECTS_KEY, nextProjects);
+    set({
+      projects: nextProjects,
+      activeProjectId: id,
+      activeNav: 'session',
+      agentStatuses: { ...DEFAULT_AGENT_STATUSES },
+      currentAgent: null,
+      pipelineError: null,
+      problems: [],
+    });
+    get().appendTerminalLine(
+      `\x1b[36m[import]\x1b[0m Loaded "${inferredName}" (${projectFiles.length} files) from ${sourceLabel}.`
+    );
+    get().appendOutputLine(`Imported project "${inferredName}" from ${sourceLabel}.`);
+
+    try {
+      await studioApi.saveProject(newProject);
+    } catch {
+      // offline fallback already persisted
+    }
+  },
+
   updateActiveFile: (path, content) => {
     const { projects, activeProjectId } = get();
     if (!activeProjectId) return;
@@ -498,12 +596,21 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
     const { projects, activeProjectId } = get();
     const active = projects.find((p) => p.id === activeProjectId);
     if (!active) return;
-    const target = (active.versions ?? []).find((v) => v.id === versionId);
+    const existing = active.versions ?? [];
+    const target = existing.find((v) => v.id === versionId);
     if (!target) return;
+
+    const versions = filesMatchSnapshot(active.files, existing[0]?.files)
+      ? existing
+      : [
+          makeVersion(active.files, `v${existing.length + 1} · Pre-Restore Backup`, 'user'),
+          ...existing,
+        ].slice(0, 25);
 
     const updated: ProjectState = {
       ...active,
       files: target.files.map((f) => ({ ...f })),
+      versions,
       status: 'Live',
       escalated: false,
       updatedAt: new Date().toISOString(),
@@ -513,12 +620,73 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
     set({ projects: nextProjects, pipelineError: null, problems: [] });
     get().appendTerminalLine(`\x1b[36m[versions]\x1b[0m Restored snapshot "${target.label}".`);
     get().appendOutputLine(`Restored snapshot "${target.label}" (${target.filesCount} files).`);
+    studioApi.saveProject(updated).catch(() => {});
   },
 
-  generateApp: async (prompt, stack, modelOverride) => {
+  restoreFileSnapshot: (versionId, filePath) => {
+    const { projects, activeProjectId } = get();
+    const active = projects.find((p) => p.id === activeProjectId);
+    if (!active) return;
+    const existing = active.versions ?? [];
+    const target = existing.find((v) => v.id === versionId);
+    if (!target) return;
+    const targetFile = target.files.find((f) => f.path === filePath);
+    if (!targetFile) return;
+
+    const currentFile = active.files.find((f) => f.path === filePath);
+    if (currentFile && currentFile.content === targetFile.content) return;
+
+    const shortName = filePath.split('/').pop() || filePath;
+    let nextVersions = existing;
+    if (!filesMatchSnapshot(active.files, existing[0]?.files)) {
+      const preBackup = makeVersion(
+        active.files,
+        `v${existing.length + 1} · Before Revert (${shortName})`,
+        'user'
+      );
+      nextVersions = [preBackup, ...existing].slice(0, 25);
+    }
+
+    const nextFiles: ProjectFile[] = currentFile
+      ? active.files.map((f) => (f.path === filePath ? { ...targetFile } : f))
+      : [...active.files, { ...targetFile }];
+
+    const revertCheckpoint = makeVersion(
+      nextFiles,
+      `v${nextVersions.length + 1} · Reverted ${shortName}`,
+      'user'
+    );
+
+    const updated: ProjectState = {
+      ...active,
+      files: nextFiles,
+      versions: [revertCheckpoint, ...nextVersions].slice(0, 25),
+      status: 'Live',
+      escalated: false,
+      updatedAt: new Date().toISOString(),
+    };
+
+    const nextProjects = projects.map((p) => (p.id === updated.id ? updated : p));
+    saveToLocalStorage(LS_PROJECTS_KEY, nextProjects);
+    set({ projects: nextProjects, pipelineError: null, problems: [] });
+    get().appendTerminalLine(
+      `\x1b[36m[versions]\x1b[0m Reverted ${filePath} to "${target.label}".`
+    );
+    get().appendOutputLine(`Reverted ${filePath} to "${target.label}".`);
+    studioApi.saveProject(updated).catch(() => {});
+  },
+
+  generateApp: async (prompt, stack, modelOverride, attachments) => {
     const model = modelOverride || get().defaultModel;
     const projectId = `proj-${Date.now().toString(36)}`;
     const now = new Date().toISOString();
+    const cleanAttachments = attachments?.map(({ id, name, kind, mimeType, data }) => ({
+      id,
+      name,
+      kind,
+      mimeType,
+      data,
+    }));
 
     const draftProject: ProjectState = {
       id: projectId,
@@ -560,7 +728,11 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
       agentStatuses: { ...DEFAULT_AGENT_STATUSES, planner: 'running' },
     }));
 
-    get().appendTerminalLine(`\x1b[36m[pipeline]\x1b[0m Starting LangGraph pipeline on model ${model}...`);
+    get().appendTerminalLine(
+      `\x1b[36m[pipeline]\x1b[0m Starting LangGraph pipeline on model ${model}${
+        cleanAttachments?.length ? ` (${cleanAttachments.length} attachment(s))` : ''
+      }...`
+    );
     get().appendOutputLine(`Started multi-agent generation pipeline (${model}).`);
 
     activePipelineAbort?.abort();
@@ -569,7 +741,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 
     try {
       const completed = await studioApi.runGeneratePipeline(
-        { projectId, prompt, stack, model, agentOverrides },
+        { projectId, prompt, stack, model, attachments: cleanAttachments, agentOverrides },
         (event) => {
           get().appendTerminalLine(
             `\x1b[35m[${event.agent}]\x1b[0m (${event.status}) ${event.message}`
@@ -624,11 +796,19 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
     }
   },
 
-  refineActiveApp: async (refinementPrompt) => {
+  refineActiveApp: async (refinementPrompt, attachments) => {
     const { projects, activeProjectId, isPipelineRunning } = get();
     if (isPipelineRunning || !activeProjectId) return;
     const active = projects.find((p) => p.id === activeProjectId);
     if (!active) return;
+
+    const cleanAttachments = attachments?.map(({ id, name, kind, mimeType, data }) => ({
+      id,
+      name,
+      kind,
+      mimeType,
+      data,
+    }));
 
     set({
       isPipelineRunning: true,
@@ -653,6 +833,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
           model: active.model,
           currentFiles: active.files,
           prd: active.prd,
+          attachments: cleanAttachments,
         },
         (event: AgentEvent) => {
           get().appendTerminalLine(

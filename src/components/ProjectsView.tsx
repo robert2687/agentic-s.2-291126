@@ -1,8 +1,18 @@
 import React, { useMemo, useState } from 'react';
-import { FolderOpen, Plus, Search, Trash2 } from 'lucide-react';
+import {
+  AlertCircle,
+  Download,
+  FolderOpen,
+  Plus,
+  Search,
+  Trash2,
+} from 'lucide-react';
 import type { ProjectStatus } from '../../shared/types';
+import { exportZip } from '../lib/projectIO';
 import { formatRelativeTime } from '../lib/utils';
+import { toProjectFiles } from '../services/webcontainer';
 import { useStudioStore } from '../store/useStudioStore';
+import { ProjectToolbar } from './ProjectToolbar';
 import { Badge, Button, Card, Input } from './ui/primitives';
 
 const STATUS_BADGE_VARIANT: Record<ProjectStatus, 'success' | 'warning' | 'info' | 'danger'> = {
@@ -17,8 +27,10 @@ export function ProjectsView() {
   const openProject = useStudioStore((s) => s.openProject);
   const deleteProject = useStudioStore((s) => s.deleteProject);
   const setActiveNav = useStudioStore((s) => s.setActiveNav);
+  const importProjectFromFiles = useStudioStore((s) => s.importProjectFromFiles);
 
   const [query, setQuery] = useState('');
+  const [importError, setImportError] = useState<string | null>(null);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -39,15 +51,48 @@ export function ProjectsView() {
             Projects
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400">
-            Manage generated applications, inspect source files, and resume active sessions.
+            Manage generated applications, import local Vite/React projects, or export ready-to-run ZIPs.
           </p>
         </div>
 
-        <Button variant="primary" size="md" onClick={() => setActiveNav('home')}>
-          <Plus className="w-4 h-4" />
-          New Project
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <ProjectToolbar
+            files={{}}
+            projectName="agentic-project"
+            showExport={false}
+            onImport={(files, meta) => {
+              setImportError(null);
+              void importProjectFromFiles(
+                files,
+                meta?.name ?? '',
+                meta?.source ?? 'Local Archive'
+              );
+            }}
+            onError={setImportError}
+          />
+
+          <Button variant="primary" size="md" onClick={() => setActiveNav('home')}>
+            <Plus className="w-4 h-4" />
+            New Project
+          </Button>
+        </div>
       </header>
+
+      {importError && (
+        <div className="rounded-lg bg-rose-950/50 border border-rose-800/70 px-4 py-3 flex items-center justify-between gap-3 text-xs text-rose-200">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+            <span>{importError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setImportError(null)}
+            className="text-rose-300 hover:text-white cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       <div className="relative max-w-md">
         <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
@@ -63,7 +108,7 @@ export function ProjectsView() {
         <Card className="p-10 text-center space-y-3">
           <p className="text-sm text-slate-600 dark:text-slate-400">
             {projects.length === 0
-              ? 'No projects created yet. Generate your first application from the Home workspace.'
+              ? 'No projects created yet. Generate an application or import a local Vite/React ZIP or folder.'
               : 'No projects match your current search filter.'}
           </p>
           <Button variant="primary" size="sm" onClick={() => setActiveNav('home')}>
@@ -108,6 +153,16 @@ export function ProjectsView() {
                 >
                   <FolderOpen className="w-3.5 h-3.5" />
                   Open Session
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  aria-label={`Export ${project.name} as ZIP`}
+                  title="Export ZIP"
+                  onClick={() => exportZip(toProjectFiles(project.files), project.name)}
+                  className="text-slate-400 hover:text-blue-400"
+                >
+                  <Download className="w-3.5 h-3.5" />
                 </Button>
                 <Button
                   variant="ghost"

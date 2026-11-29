@@ -14,10 +14,35 @@ export class NvidiaProvider implements LLMProvider {
   constructor(private apiKey: string) {}
 
   async complete(req: CompletionRequest): Promise<CompletionResult> {
+    const formattedMessages = req.messages.map((m) => {
+      if (!m.attachments || m.attachments.length === 0) {
+        return { role: m.role, content: m.content };
+      }
+      const textBlocks = m.attachments
+        .filter((a) => a.kind === 'text')
+        .map((a) => `<attached_file name="${a.name}">\n${a.data}\n</attached_file>`)
+        .join('\n\n');
+      const combinedText = textBlocks ? `${textBlocks}\n\n${m.content}` : m.content;
+      const imageAtts = m.attachments.filter((a) => a.kind === 'image');
+      if (imageAtts.length === 0) {
+        return { role: m.role, content: combinedText };
+      }
+      return {
+        role: m.role,
+        content: [
+          { type: 'text', text: combinedText },
+          ...imageAtts.map((img) => ({
+            type: 'image_url',
+            image_url: { url: `data:${img.mimeType};base64,${img.data}` },
+          })),
+        ],
+      };
+    });
+
     for (let attempt = 0; ; attempt++) {
       const payload: Record<string, unknown> = {
         model: req.model,
-        messages: req.messages,
+        messages: formattedMessages,
         temperature: req.temperature ?? 0.4,
         max_tokens: req.maxTokens ?? 16000,
         stream: false,

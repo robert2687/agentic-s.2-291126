@@ -60,7 +60,9 @@ function extractCandidateClasses(files: ProjectFile[]): string[] {
   const tokenRegex = /[A-Za-z0-9_:/.\-[\]%#!]+/g;
 
   for (const file of files) {
-    if (file.path.endsWith('.css')) continue;
+    if (file.path.endsWith('.css') || file.language === 'binary' || file.content.startsWith('data:')) {
+      continue;
+    }
     const matches = file.content.match(tokenRegex);
     if (!matches) continue;
     for (const token of matches) {
@@ -179,7 +181,14 @@ if (rootEl) {
             errors: [{ text: `Virtual file not found: ${args.path}` }],
           };
         }
-        const ext = path.posix.extname(args.path);
+        const ext = path.posix.extname(args.path).toLowerCase();
+        if (file.language === 'binary' || file.content.startsWith('data:')) {
+          return {
+            contents: `export default ${JSON.stringify(file.content)};`,
+            loader: 'js',
+            resolveDir: workspaceRoot,
+          };
+        }
         const loader: esbuild.Loader =
           ext === '.ts'
             ? 'ts'
@@ -217,17 +226,21 @@ if (rootEl) {
 
     const js = result.outputFiles[0]?.text ?? '';
 
-    // Compile Tailwind v4 CSS for all utility classes detected in generated files
+    // Compile Tailwind CSS for all utility classes and @apply rules detected in generated files
     const userCssFiles = files
       .filter((f) => f.path.endsWith('.css'))
-      .map((f) => f.content.replace(/@import\s+["']tailwindcss["'];?/g, ''))
+      .map((f) =>
+        f.content
+          .replace(/@import\s+["']tailwindcss["'];?/g, '')
+          .replace(/@tailwind\s+(base|components|utilities);?/g, '')
+      )
       .join('\n');
 
     let compiledTailwind = '';
     try {
       const tailwindIndexPath = require.resolve('tailwindcss/index.css');
       const tailwindIndexCss = fs.readFileSync(tailwindIndexPath, 'utf8');
-      const compiler = await compileTailwind('@import "tailwindcss";', {
+      const compiler = await compileTailwind(`@import "tailwindcss";\n${userCssFiles}`, {
         loadStylesheet: async (id: string, base: string) => {
           if (id === 'tailwindcss') {
             return { path: id, base, content: tailwindIndexCss };
@@ -238,13 +251,13 @@ if (rootEl) {
       const candidates = extractCandidateClasses(files);
       compiledTailwind = compiler.build(candidates);
     } catch {
-      compiledTailwind = '';
+      compiledTailwind = userCssFiles.replace(/@apply[^;]*;/g, '');
     }
 
     return {
       ok: true,
       js,
-      css: `${compiledTailwind}\n${userCssFiles}`,
+      css: compiledTailwind,
     };
   } catch (err) {
     const buildErr = err as esbuild.BuildFailure;

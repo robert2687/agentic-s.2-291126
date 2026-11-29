@@ -3,18 +3,23 @@ import {
   AlertTriangle,
   Bug,
   ExternalLink,
+  FileText,
   GripVertical,
   Loader2,
+  Paperclip,
   RefreshCw,
   Send,
   ShieldCheck,
   Terminal,
+  X,
 } from 'lucide-react';
 import { PreviewMessageSchema } from '../../shared/schemas';
 import type { ProjectState } from '../../shared/types';
+import { type Attachment, processFiles } from '../lib/attachments';
 import { studioApi } from '../services/api';
 import {
   applyPatch,
+  areFileContentsEqual,
   isRuntimeSupported,
   startProject,
   stopDevServer,
@@ -129,11 +134,14 @@ export function PreviewFrame({ project }: { project: ProjectState }) {
   const [refreshTick, setRefreshTick] = useState(0);
   const [refineOffset, setRefineOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [isDraggingRefine, setIsDraggingRefine] = useState(false);
+  const [refineAttachments, setRefineAttachments] = useState<Attachment[]>([]);
+  const [refineAttachError, setRefineAttachError] = useState<string | null>(null);
 
   const sessionTokenRef = useRef<string>(Math.random().toString(36).slice(2));
   const lastAutoHealKeyRef = useRef<string>('');
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const refineFormRef = useRef<HTMLFormElement | null>(null);
+  const refineFileInputRef = useRef<HTMLInputElement | null>(null);
   const dragStartRef = useRef<{
     pointerX: number;
     pointerY: number;
@@ -164,18 +172,21 @@ export function PreviewFrame({ project }: { project: ProjectState }) {
   }, []);
 
   const compileAndMount = useCallback(async () => {
-    if (project.files.length === 0) return;
+    if (project.files.length === 0 || isPipelineRunning) return;
 
     if (useWebContainer && wcSupported) {
       const fileMap = toProjectFiles(project.files);
       const prevSnapshot = wcFilesSnapshotRef.current;
       const sameProject = wcBootedProjectRef.current === project.id;
-      const samePackageJson = prevSnapshot['package.json'] === fileMap['package.json'];
+      const samePackageJson = areFileContentsEqual(
+        prevSnapshot['package.json'],
+        fileMap['package.json']
+      );
 
       if (sameProject && samePackageJson && webContainerUrl) {
         const changed: ProjectFiles = {};
         for (const [path, content] of Object.entries(fileMap)) {
-          if (prevSnapshot[path] !== content) {
+          if (!areFileContentsEqual(prevSnapshot[path], content)) {
             changed[path] = content;
           }
         }
@@ -329,14 +340,19 @@ export function PreviewFrame({ project }: { project: ProjectState }) {
   }, [appendTerminalLine, appendOutputLine, addProblem, isPipelineRunning, project.escalated, triggerPatcher]);
 
   const handleSimulateBug = () => {
-    const appFile = project.files.find((f) => f.path === 'src/App.tsx');
+    const appFile = project.files.find(
+      (f) => f.path === 'src/App.tsx' || f.path === 'src/App.jsx'
+    );
     if (!appFile) return;
 
     // Reset auto-heal deduplication key so simulated bug always triggers the Patcher loop
     lastAutoHealKeyRef.current = '';
 
-    // Inject a deterministic runtime TypeError into src/App.tsx
-    const bugSnippet = `\n  // Simulated runtime bug injected for Patcher verification\n  const __simulatedPayload: { items?: string[] } = {};\n  const __crashTrigger = (__simulatedPayload.items as string[]).map((x) => x.toUpperCase());\n`;
+    // Inject a deterministic runtime TypeError into the root App component
+    const isTs = appFile.path.endsWith('.tsx');
+    const bugSnippet = isTs
+      ? `\n  // Simulated runtime bug injected for Patcher verification\n  const __simulatedPayload: { items?: string[] } = {};\n  const __crashTrigger = (__simulatedPayload.items as string[]).map((x) => x.toUpperCase());\n`
+      : `\n  // Simulated runtime bug injected for Patcher verification\n  const __simulatedPayload = {};\n  const __crashTrigger = __simulatedPayload.items.map((x) => x.toUpperCase());\n`;
 
     let patchedContent = appFile.content;
     const returnIdx = patchedContent.indexOf('return (');
@@ -344,21 +360,33 @@ export function PreviewFrame({ project }: { project: ProjectState }) {
       patchedContent =
         patchedContent.slice(0, returnIdx) + bugSnippet + patchedContent.slice(returnIdx);
     } else {
-      patchedContent = `const __crash = (undefined as unknown as string[]).map((x) => x);\n${patchedContent}`;
+      patchedContent = `const __crash = undefined.items.map((x) => x);\n${patchedContent}`;
     }
 
     appendTerminalLine(
-      `\x1b[33m[simulate-bug]\x1b[0m Injected TypeError into src/App.tsx to demonstrate autonomous Patcher recovery.`
+      `\x1b[33m[simulate-bug]\x1b[0m Injected TypeError into ${appFile.path} to demonstrate autonomous Patcher recovery.`
     );
-    updateActiveFile('src/App.tsx', patchedContent);
+    updateActiveFile(appFile.path, patchedContent);
+  };
+
+  const addRefineFiles = async (files: File[]) => {
+    if (files.length === 0) return;
+    const { added, errors } = await processFiles(files, refineAttachments);
+    if (added.length > 0) {
+      setRefineAttachments((prev) => [...prev, ...added]);
+    }
+    setRefineAttachError(errors.length > 0 ? errors.join(' · ') : null);
   };
 
   const handleRefineSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!refineText.trim() || isPipelineRunning) return;
     const msg = refineText.trim();
+    const atts = refineAttachments;
     setRefineText('');
-    await refineActiveApp(msg);
+    setRefineAttachments([]);
+    setRefineAttachError(null);
+    await refineActiveApp(msg, atts);
   };
 
   const clampOffset = useCallback((x: number, y: number) => {
@@ -401,7 +429,9 @@ export function PreviewFrame({ project }: { project: ProjectState }) {
   const startRefineDrag = (e: React.PointerEvent<HTMLElement>) => {
     if (e.button !== 0) return;
     const target = e.target as HTMLElement;
-    if (target.closest('input, button[type="submit"], textarea, select')) return;
+    if (target.closest('input, button[type="submit"], textarea, select, [data-no-drag="true"]')) {
+      return;
+    }
 
     e.preventDefault();
     const viewport = viewportRef.current;
@@ -576,9 +606,52 @@ export function PreviewFrame({ project }: { project: ProjectState }) {
         <form
           ref={refineFormRef}
           onSubmit={handleRefineSubmit}
+          onDragOver={(e) => {
+            if (Array.from(e.dataTransfer.types).includes('Files')) e.preventDefault();
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            void addRefineFiles(Array.from(e.dataTransfer.files));
+          }}
           style={{ transform: `translate3d(${refineOffset.x}px, ${refineOffset.y}px, 0)` }}
-          className="absolute bottom-4 left-4 right-4 max-w-xl mx-auto z-20"
+          className="absolute bottom-4 left-4 right-4 max-w-xl mx-auto z-20 space-y-1.5"
         >
+          {(refineAttachments.length > 0 || refineAttachError) && (
+            <div className="flex flex-wrap items-center gap-1.5 px-2 py-1.5 rounded-lg bg-slate-900/95 backdrop-blur-md border border-slate-700 shadow-lg">
+              {refineAttachments.map((att) => (
+                <div
+                  key={att.id}
+                  className="inline-flex items-center gap-1.5 rounded bg-slate-950 border border-slate-800 px-1.5 py-0.5 text-[11px] text-slate-200"
+                >
+                  {att.kind === 'image' && att.previewUrl ? (
+                    <img
+                      src={att.previewUrl}
+                      alt={att.name}
+                      className="w-4 h-4 rounded object-cover"
+                    />
+                  ) : (
+                    <FileText className="w-3 h-3 text-blue-400 shrink-0" />
+                  )}
+                  <span className="max-w-[120px] truncate font-mono">{att.name}</span>
+                  <button
+                    type="button"
+                    data-no-drag="true"
+                    aria-label={`Remove ${att.name}`}
+                    onClick={() =>
+                      setRefineAttachments((prev) => prev.filter((item) => item.id !== att.id))
+                    }
+                    className="text-slate-400 hover:text-rose-400 cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              ))}
+              {refineAttachError && (
+                <span className="text-[11px] text-rose-300 truncate">{refineAttachError}</span>
+              )}
+            </div>
+          )}
+
           <div
             onPointerDown={startRefineDrag}
             className={`flex items-center gap-2 p-1.5 rounded-lg bg-slate-900/95 backdrop-blur-md border shadow-xl select-none transition-colors ${
@@ -599,13 +672,43 @@ export function PreviewFrame({ project }: { project: ProjectState }) {
             </button>
             <ShieldCheck className="w-4 h-4 text-blue-400 shrink-0" />
             <input
+              ref={refineFileInputRef}
+              type="file"
+              multiple
+              accept="image/*,.txt,.md,.json,.csv,.js,.jsx,.ts,.tsx,.css,.html,.svg,.yaml,.yml"
+              onChange={(e) => {
+                const files = Array.from(e.target.files ?? []);
+                e.target.value = '';
+                void addRefineFiles(files);
+              }}
+              className="hidden"
+            />
+            <input
               type="text"
               value={refineText}
               onChange={(e) => setRefineText(e.target.value)}
+              onPaste={(e) => {
+                const files = Array.from(e.clipboardData.files);
+                if (files.length > 0) {
+                  e.preventDefault();
+                  void addRefineFiles(files);
+                }
+              }}
               placeholder="Ask the agent to refine..."
               disabled={isPipelineRunning}
               className="flex-1 bg-transparent text-xs sm:text-sm text-slate-100 placeholder:text-slate-400 focus:outline-none px-1.5 py-1.5 cursor-text select-text"
             />
+            <button
+              type="button"
+              data-no-drag="true"
+              onClick={() => refineFileInputRef.current?.click()}
+              disabled={isPipelineRunning}
+              title="Attach image or text reference"
+              aria-label="Attach image or text reference"
+              className="p-1.5 rounded text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer shrink-0 disabled:opacity-50"
+            >
+              <Paperclip className="w-3.5 h-3.5" />
+            </button>
             <Button
               type="submit"
               variant="primary"

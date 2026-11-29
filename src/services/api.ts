@@ -2,6 +2,7 @@ import type {
   AgentConfig,
   AgentEvent,
   AgentId,
+  AttachmentPayload,
   BundleResponse,
   PatchResult,
   PrdArtifact,
@@ -160,6 +161,7 @@ export const studioApi = {
       prompt: string;
       stack: string[];
       model?: string;
+      attachments?: AttachmentPayload[];
       agentOverrides?: Record<
         string,
         { systemPrompt?: string; model?: string; temperature?: number }
@@ -185,6 +187,7 @@ export const studioApi = {
       model?: string;
       currentFiles: ProjectFile[];
       prd?: PrdArtifact;
+      attachments?: AttachmentPayload[];
     },
     onEvent: (event: AgentEvent) => void,
     signal?: AbortSignal

@@ -75,11 +75,20 @@ export const PatchOutputSchema = z.object({
   updatedFiles: z.array(ProjectFileSchema).optional(),
 });
 
+export const AttachmentSchema = z.object({
+  id: z.string().min(1).max(120),
+  name: z.string().min(1).max(260),
+  kind: z.enum(['image', 'text']),
+  mimeType: z.string().min(1).max(120),
+  data: z.string().max(4_000_000),
+});
+
 export const GenerateRequestSchema = z.object({
   projectId: z.string().optional(),
   prompt: z.string().min(4, 'Prompt must be at least 4 characters').max(8000),
   stack: z.array(z.string()).min(1).max(10),
   model: z.string().min(1).max(120).optional(),
+  attachments: z.array(AttachmentSchema).max(8).optional(),
   agentOverrides: z
     .record(
       z.string(),
@@ -98,6 +107,7 @@ export const RefineRequestSchema = z.object({
   model: z.string().min(1).max(120).optional(),
   currentFiles: z.array(ProjectFileSchema),
   prd: PrdArtifactSchema.optional(),
+  attachments: z.array(AttachmentSchema).max(8).optional(),
 });
 
 export const PatchRequestSchema = z.object({

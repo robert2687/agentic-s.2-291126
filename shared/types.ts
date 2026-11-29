@@ -152,6 +152,14 @@ export interface ServerCapabilities {
   persistenceMode: 'supabase' | 'local-file';
 }
 
+export interface AttachmentPayload {
+  id: string;
+  name: string;
+  kind: 'image' | 'text';
+  mimeType: string;
+  data: string;
+}
+
 export interface BundleResponse {
   ok: boolean;
   js?: string;

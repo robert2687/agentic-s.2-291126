@@ -25,7 +25,11 @@ export function TestsTab({ project }: { project: ProjectState }) {
     // 1. Entry point & package.json check
     const t0 = performance.now();
     const hasEntry = project.files.some(
-      (f) => f.path === 'src/App.tsx' || f.path === 'src/main.tsx'
+      (f) =>
+        f.path === 'src/App.tsx' ||
+        f.path === 'src/App.jsx' ||
+        f.path === 'src/main.tsx' ||
+        f.path === 'src/main.jsx'
     );
     const hasPkg = project.files.some((f) => f.path === 'package.json');
     checks.push({
@@ -55,7 +59,7 @@ export function TestsTab({ project }: { project: ProjectState }) {
 
     // 3. Default App export check
     const t2 = performance.now();
-    const appFile = project.files.find((f) => f.path === 'src/App.tsx');
+    const appFile = project.files.find((f) => f.path === 'src/App.tsx' || f.path === 'src/App.jsx');
     const hasDefaultExport = Boolean(
       appFile && /export\s+default\s+/.test(appFile.content)
     );
@@ -63,8 +67,8 @@ export function TestsTab({ project }: { project: ProjectState }) {
       name: 'React Root Export Contract',
       passed: hasDefaultExport,
       detail: hasDefaultExport
-        ? 'src/App.tsx provides a valid default component export.'
-        : 'src/App.tsx is missing a default export.',
+        ? `${appFile?.path ?? 'src/App.tsx'} provides a valid default component export.`
+        : 'App entry file is missing a default export.',
       durationMs: Math.max(1, Math.round(performance.now() - t2)),
     });
 

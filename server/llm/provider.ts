@@ -1,6 +1,9 @@
+import type { AttachmentPayload } from '../../shared/types.js';
+
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant';
   content: string;
+  attachments?: AttachmentPayload[];
 }
 
 export interface CompletionRequest {

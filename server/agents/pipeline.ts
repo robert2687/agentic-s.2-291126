@@ -13,6 +13,7 @@ import type {
   AgentId,
   AgentStatus,
   ArchitectureArtifact,
+  AttachmentPayload,
   DesignSystemArtifact,
   PatchResult,
   PrdArtifact,
@@ -114,7 +115,8 @@ function mergeGeneratedWithTemplate(
     }
   }
 
-  const templateFiles = baseTemplate({ title, extraDeps: safeExtraDeps });
+  const entryExt = parsedMap['src/App.jsx'] && !parsedMap['src/App.tsx'] ? 'jsx' : 'tsx';
+  const templateFiles = baseTemplate({ title, extraDeps: safeExtraDeps, entryExt });
   const fileMap = new Map<string, ProjectFile>(templateFiles.map((f) => [f.path, f]));
 
   for (const [filePath, content] of Object.entries(parsedMap)) {
@@ -134,6 +136,7 @@ const PipelineAnnotation = Annotation.Root({
   prompt: Annotation<string>,
   stack: Annotation<string[]>,
   model: Annotation<string>,
+  attachments: Annotation<AttachmentPayload[] | undefined>,
   prd: Annotation<PrdArtifact | undefined>,
   designSystem: Annotation<DesignSystemArtifact | undefined>,
   architecture: Annotation<ArchitectureArtifact | undefined>,
@@ -168,6 +171,7 @@ function createGraphNodes(
       const prd = await generateStructuredJson({
         model: cfg.model,
         systemInstruction: cfg.systemPrompt,
+        attachments: state.attachments,
         temperature: cfg.temperature,
         signal,
         zodSchema: PrdArtifactSchema,
@@ -183,7 +187,11 @@ function createGraphNodes(
           },
           required: ['appName', 'tagline', 'summary', 'features', 'userFlows', 'constraints'],
         },
-        prompt: `Target stack: ${state.stack.join(', ')}.\nProduce a focused, buildable PRD for a rich single-page React web application.\n\n<user_idea>\n${state.prompt}\n</user_idea>`,
+        prompt: `Target stack: ${state.stack.join(', ')}.\nProduce a focused, buildable PRD for a rich single-page React web application.${
+          state.attachments?.length
+            ? `\nIncorporate details from the ${state.attachments.length} attached reference file(s)/image(s).`
+            : ''
+        }\n\n<user_idea>\n${state.prompt}\n</user_idea>`,
       });
 
       logs = [
@@ -225,6 +233,7 @@ function createGraphNodes(
       const designSystem = await generateStructuredJson({
         model: cfg.model,
         systemInstruction: cfg.systemPrompt,
+        attachments: state.attachments?.filter((a) => a.kind === 'image'),
         temperature: cfg.temperature,
         signal,
         zodSchema: DesignSystemArtifactSchema,
@@ -256,7 +265,11 @@ function createGraphNodes(
           },
           required: ['palette', 'typography', 'spacingScale', 'components'],
         },
-        prompt: `PRD:\n${JSON.stringify(state.prd, null, 2)}\nStack: ${state.stack.join(', ')}\nDesign a cohesive, high-contrast dark-slate UI design system.`,
+        prompt: `PRD:\n${JSON.stringify(state.prd, null, 2)}\nStack: ${state.stack.join(', ')}\nDesign a cohesive, high-contrast dark-slate UI design system${
+          state.attachments?.some((a) => a.kind === 'image')
+            ? ' matching the visual style and layout of any attached reference images'
+            : ''
+        }.`,
       });
 
       const doneEv = makeEvent(
@@ -381,6 +394,7 @@ STRICT RULES:
           model: cfg.model,
           systemInstruction: coderSystem,
           prompt: coderPrompt,
+          attachments: state.attachments,
           temperature: cfg.temperature,
           maxTokens: 24000,
           signal,
@@ -393,6 +407,7 @@ STRICT RULES:
         const output = await generateStructuredJson({
           model: cfg.model,
           systemInstruction: cfg.systemPrompt,
+          attachments: state.attachments,
           temperature: cfg.temperature,
           maxTokens: 24000,
           signal,
@@ -477,60 +492,119 @@ STRICT RULES:
       )
     );
 
+    const srcOnlyBlocks = state.files
+      .filter((f) => f.path.startsWith('src/'))
+      .map((f) => `<<<FILE: ${f.path}>>>\n${f.content}\n<<<END>>>`)
+      .join('\n\n');
+
     try {
-      const patchOut = await generateStructuredJson({
-        model: cfg.model,
-        systemInstruction: cfg.systemPrompt,
-        temperature: cfg.temperature,
-        maxTokens: 24000,
-        signal,
-        zodSchema: PatchOutputSchema,
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            summary: { type: Type.STRING },
-            rootCause: { type: Type.STRING },
-            patches: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  path: { type: Type.STRING },
-                  search: { type: Type.STRING },
-                  replace: { type: Type.STRING },
-                  explanation: { type: Type.STRING },
+      let nextFiles = state.files;
+      let changedPaths: string[] = [];
+      let patchResult: PatchResult | undefined;
+
+      try {
+        const patchOut = await generateStructuredJson({
+          model: cfg.model,
+          systemInstruction: cfg.systemPrompt,
+          temperature: cfg.temperature,
+          maxTokens: 24000,
+          signal,
+          zodSchema: PatchOutputSchema,
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              summary: { type: Type.STRING },
+              rootCause: { type: Type.STRING },
+              patches: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    path: { type: Type.STRING },
+                    search: { type: Type.STRING },
+                    replace: { type: Type.STRING },
+                    explanation: { type: Type.STRING },
+                  },
+                  required: ['path', 'search', 'replace', 'explanation'],
                 },
-                required: ['path', 'search', 'replace', 'explanation'],
               },
             },
+            required: ['summary', 'rootCause', 'patches'],
           },
-          required: ['summary', 'rootCause', 'patches'],
-        },
-        prompt: `Fix the following build/runtime error(s) in the project files under src/.
+          prompt: `Fix the following build/runtime error(s) in the project files under src/.
 ERROR / STACK TRACE:
 ${errorSummary.slice(-6000)}
 
 CURRENT PROJECT FILES:
-${state.files
-  .filter((f) => f.path.startsWith('src/'))
-  .map((f) => `--- ${f.path} ---\n${f.content}`)
-  .join('\n\n')}
+${srcOnlyBlocks}
 
 Return minimal, exact search/replace patches where "search" matches an exact substring in the target file under src/ and "replace" fixes the bug cleanly.`,
-      });
+        });
 
-      const { nextFiles, changedPaths } = applyPatchesToFiles(state.files, patchOut);
-      const patchResult: PatchResult = {
-        summary: patchOut.summary,
-        rootCause: patchOut.rootCause,
-        patches: patchOut.patches,
-        updatedFiles: nextFiles,
-      };
+        const applied = applyPatchesToFiles(state.files, patchOut);
+        if (applied.changedPaths.length > 0) {
+          nextFiles = applied.nextFiles;
+          changedPaths = applied.changedPaths;
+          patchResult = {
+            summary: patchOut.summary,
+            rootCause: patchOut.rootCause,
+            patches: patchOut.patches,
+            updatedFiles: nextFiles,
+          };
+        }
+      } catch (err) {
+        if (signal?.aborted) throw err;
+        // Fall through to full-file <<<FILE: ...>>> patcher mode
+      }
+
+      if (changedPaths.length === 0) {
+        const allowedList = ['react', 'react-dom', ...Object.keys(ALLOWED_DEPS)].join(', ');
+        const rawPatched = await generateText({
+          model: cfg.model,
+          systemInstruction: `You fix runtime and build errors in a React + Vite + Tailwind project.
+You get the error log and the current files. Find the root cause and output ONLY the files that must change, COMPLETE (not diffs), in this exact format:
+<<<FILE: src/App.tsx>>>
+...full file contents...
+<<<END>>>
+Rules: minimal changes, keep behaviour, only edit files under src/, do not add packages other than: ${allowedList}. No explanations.`,
+          temperature: cfg.temperature,
+          maxTokens: 24000,
+          signal,
+          prompt: `ERROR LOG:\n${errorSummary.slice(-6000)}\n\nCURRENT FILES:\n${srcOnlyBlocks}`,
+        });
+
+        const parsedPatched = parseFiles(rawPatched);
+        const fileMap = new Map<string, ProjectFile>(state.files.map((f) => [f.path, { ...f }]));
+        for (const [filePath, content] of Object.entries(parsedPatched)) {
+          fileMap.set(filePath, {
+            path: filePath,
+            language: inferLanguage(filePath),
+            content,
+          });
+          changedPaths.push(filePath);
+        }
+        nextFiles = Array.from(fileMap.values());
+        patchResult = {
+          summary: `Replaced ${changedPaths.join(', ')}`,
+          rootCause: errorSummary.split('\n')[0] || 'Build/runtime error',
+          patches: changedPaths.map((p) => ({
+            path: p,
+            search: '',
+            replace: '',
+            explanation: `Updated ${p} to resolve build/runtime error`,
+          })),
+          updatedFiles: nextFiles,
+        };
+      }
+
+      if (changedPaths.length === 0 || !patchResult) {
+        throw new Error('Patcher returned no valid file changes');
+      }
 
       const doneEv = makeEvent(
         'patcher',
         'done',
-        `Applied patch (${patchOut.summary}): ${patchOut.rootCause}`,
+        `Applied patch (${patchResult.summary}): ${patchResult.rootCause}`,
         changedPaths
       );
       emit(doneEv);
@@ -543,6 +617,7 @@ Return minimal, exact search/replace patches where "search" matches an exact sub
         lastPatchResult: patchResult,
       };
     } catch (err) {
+      if (signal?.aborted) throw err;
       const msg = err instanceof Error ? err.message : String(err);
       const errEv = makeEvent('patcher', 'error', `Patcher attempt ${attemptNum} failed: ${msg}`);
       emit(errEv);
@@ -572,6 +647,7 @@ export async function runGenerationPipeline(params: {
   prompt: string;
   stack: string[];
   model?: string;
+  attachments?: AttachmentPayload[];
   agentOverrides?: Record<string, { systemPrompt?: string; model?: string; temperature?: number }>;
   signal?: AbortSignal;
   onEvent: EventEmitterFn;
@@ -605,6 +681,7 @@ export async function runGenerationPipeline(params: {
     prompt: params.prompt,
     stack: params.stack,
     model,
+    attachments: params.attachments,
     prd: undefined,
     designSystem: undefined,
     architecture: undefined,
@@ -685,6 +762,7 @@ export async function runRefinementPipeline(params: {
   model?: string;
   currentFiles: ProjectFile[];
   prd?: PrdArtifact;
+  attachments?: AttachmentPayload[];
   signal?: AbortSignal;
   onEvent: EventEmitterFn;
 }): Promise<{ files: ProjectFile[]; prd?: PrdArtifact; logs: AgentEvent[]; escalated: boolean }> {
@@ -703,6 +781,7 @@ export async function runRefinementPipeline(params: {
   const updatedPrd = await generateStructuredJson({
     model: plannerCfg.model,
     systemInstruction: plannerCfg.systemPrompt,
+    attachments: params.attachments,
     temperature: plannerCfg.temperature,
     signal: params.signal,
     zodSchema: PrdArtifactSchema,
@@ -740,6 +819,7 @@ No markdown fences, no prose outside file blocks.`;
   const rawRefined = await generateText({
     model: coderCfg.model,
     systemInstruction: refineSystem,
+    attachments: params.attachments,
     temperature: coderCfg.temperature,
     maxTokens: 24000,
     signal: params.signal,
@@ -775,6 +855,7 @@ Keep imports restricted to react, react-dom, lucide-react, clsx, tailwind-merge,
     const codeOut = await generateStructuredJson({
       model: coderCfg.model,
       systemInstruction: coderCfg.systemPrompt,
+      attachments: params.attachments,
       temperature: coderCfg.temperature,
       maxTokens: 24000,
       signal: params.signal,

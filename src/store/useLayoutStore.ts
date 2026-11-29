@@ -6,6 +6,7 @@ export type CenterTab = 'preview' | 'code' | 'tests' | 'versions';
 export type BottomTab = 'terminal' | 'problems' | 'output';
 export type SidebarTab = 'explorer' | 'navigation' | 'history';
 export type MobilePanel = 'workspace' | 'files' | 'stream' | 'terminal';
+export type VersionViewMode = 'diff' | 'snapshot';
 
 export const LAYOUT_STORAGE_KEY = 'agentic-studio:layout-v1';
 export const HORIZONTAL_AUTOSAVE_ID = 'agentic-studio-workbench-h-v1';
@@ -75,6 +76,8 @@ export interface LayoutStore {
   bottomTab: BottomTab;
   sidebarTab: SidebarTab;
   selectedFilePath: string;
+  inspectedVersionId: string | null;
+  versionViewMode: VersionViewMode;
   commandPaletteOpen: boolean;
   shortcutsModalOpen: boolean;
   mobileActivePanel: MobilePanel;
@@ -98,6 +101,8 @@ export interface LayoutStore {
   setBottomTab: (tab: BottomTab) => void;
   setSidebarTab: (tab: SidebarTab) => void;
   setSelectedFilePath: (path: string) => void;
+  setInspectedVersionId: (versionId: string | null) => void;
+  setVersionViewMode: (mode: VersionViewMode) => void;
   setCommandPaletteOpen: (open: boolean) => void;
   setShortcutsModalOpen: (open: boolean) => void;
   setMobileActivePanel: (panel: MobilePanel) => void;
@@ -141,6 +146,8 @@ export const useLayoutStore = create<LayoutStore>((set, get) => ({
   bottomTab: initial.bottomTab ?? 'terminal',
   sidebarTab: initial.sidebarTab ?? 'explorer',
   selectedFilePath: 'src/App.tsx',
+  inspectedVersionId: null,
+  versionViewMode: 'diff',
   commandPaletteOpen: false,
   shortcutsModalOpen: false,
   mobileActivePanel: 'workspace',
@@ -196,6 +203,8 @@ export const useLayoutStore = create<LayoutStore>((set, get) => ({
   },
 
   setSelectedFilePath: (path) => set({ selectedFilePath: path }),
+  setInspectedVersionId: (versionId) => set({ inspectedVersionId: versionId }),
+  setVersionViewMode: (mode) => set({ versionViewMode: mode }),
   setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
   setShortcutsModalOpen: (open) => set({ shortcutsModalOpen: open }),
   setMobileActivePanel: (panel) => set({ mobileActivePanel: panel }),
@@ -228,6 +237,8 @@ export const useLayoutStore = create<LayoutStore>((set, get) => ({
       centerTab: 'preview',
       bottomTab: 'terminal',
       sidebarTab: 'explorer',
+      inspectedVersionId: null,
+      versionViewMode: 'diff',
       drawerOpen: null,
       layoutResetNonce: s.layoutResetNonce + 1,
     }));

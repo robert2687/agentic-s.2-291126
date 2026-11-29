@@ -28,10 +28,32 @@ export class GeminiProvider implements LLMProvider {
 
     const contents = req.messages
       .filter((m) => m.role !== 'system')
-      .map((m) => ({
-        role: m.role === 'assistant' ? 'model' : 'user',
-        parts: [{ text: m.content }],
-      }));
+      .map((m) => {
+        const parts: Array<
+          { text: string } | { inlineData: { mimeType: string; data: string } }
+        > = [];
+        if (m.attachments && m.attachments.length > 0) {
+          for (const att of m.attachments) {
+            if (att.kind === 'image') {
+              parts.push({
+                inlineData: {
+                  mimeType: att.mimeType,
+                  data: att.data,
+                },
+              });
+            } else {
+              parts.push({
+                text: `<attached_file name="${att.name}">\n${att.data}\n</attached_file>`,
+              });
+            }
+          }
+        }
+        parts.push({ text: m.content });
+        return {
+          role: m.role === 'assistant' ? 'model' : 'user',
+          parts,
+        };
+      });
 
     const config: Record<string, unknown> = {
       systemInstruction: system || undefined,

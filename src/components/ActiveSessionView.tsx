@@ -6,7 +6,6 @@ import {
   Bot,
   CheckCircle2,
   Circle,
-  Clock,
   Code2,
   Coins,
   Eye,
@@ -16,7 +15,6 @@ import {
   History,
   Loader2,
   Minimize2,
-  RotateCcw,
   Save,
   ShieldAlert,
   Sliders,
@@ -24,12 +22,15 @@ import {
   X,
 } from 'lucide-react';
 import type { AgentId, AgentStatus } from '../../shared/types';
-import { cn, formatRelativeTime } from '../lib/utils';
+import { cn } from '../lib/utils';
+import { toProjectFiles } from '../services/webcontainer';
 import { useLayoutStore } from '../store/layoutStore';
 import { useLayoutStore as useWorkbenchUiStore } from '../store/useLayoutStore';
 import { useStudioStore } from '../store/useStudioStore';
 import { CodeEditorPanel } from './CodeEditorPanel';
+import { FileVersionHistorySidebar } from './FileVersionHistorySidebar';
 import { PreviewFrame } from './PreviewFrame';
+import { ProjectToolbar } from './ProjectToolbar';
 import { TerminalPanel } from './TerminalPanel';
 import { TestsTab } from './TestsTab';
 import { VersionsTab } from './VersionsTab';
@@ -78,8 +79,7 @@ export function ActiveSessionView() {
   const setActiveNav = useStudioStore((s) => s.setActiveNav);
   const updateAgentConfig = useStudioStore((s) => s.updateAgentConfig);
   const updateActiveFile = useStudioStore((s) => s.updateActiveFile);
-  const createSnapshot = useStudioStore((s) => s.createSnapshot);
-  const restoreSnapshot = useStudioStore((s) => s.restoreSnapshot);
+  const importProjectFromFiles = useStudioStore((s) => s.importProjectFromFiles);
 
   const open = useLayoutStore((s) => s.open);
   const zen = useLayoutStore((s) => s.zen);
@@ -94,12 +94,14 @@ export function ActiveSessionView() {
   const setSidebarTab = useWorkbenchUiStore((s) => s.setSidebarTab);
   const selectedFilePath = useWorkbenchUiStore((s) => s.selectedFilePath);
   const setSelectedFilePath = useWorkbenchUiStore((s) => s.setSelectedFilePath);
+  const setInspectedVersionId = useWorkbenchUiStore((s) => s.setInspectedVersionId);
 
   const [streamTab, setStreamTab] = useState<'stream' | 'artifacts'>('stream');
   const [promptModalOpen, setPromptModalOpen] = useState(false);
   const [selectedAgentForEdit, setSelectedAgentForEdit] = useState<AgentId>('coder');
   const [promptDraft, setPromptDraft] = useState('');
   const [savedNotice, setSavedNotice] = useState(false);
+  const [toolbarError, setToolbarError] = useState<string | null>(null);
 
   const activeProject = useMemo(
     () => projects.find((p) => p.id === activeProjectId) ?? projects[0] ?? null,
@@ -156,7 +158,13 @@ export function ActiveSessionView() {
 
   const handleOpenFile = (path: string) => {
     setSelectedFilePath(path);
+    setInspectedVersionId(null);
     setCenterTab('code');
+  };
+
+  const handleOpenFileHistory = (path: string) => {
+    setSelectedFilePath(path);
+    setSidebarTab('history');
   };
 
   const handleNewFile = () => {
@@ -170,69 +178,37 @@ export function ActiveSessionView() {
 
   const sidebarNode = (
     <div className="p-2 space-y-2 text-xs">
-      <div className="flex items-center gap-1 border-b border-slate-800 pb-2">
-        <button
-          type="button"
-          onClick={() => setSidebarTab('explorer')}
-          className={cn(
-            'px-2 py-1 rounded font-medium cursor-pointer',
-            sidebarTab === 'explorer' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-white'
-          )}
-        >
-          Files
-        </button>
-        <button
-          type="button"
-          onClick={() => setSidebarTab('history')}
-          className={cn(
-            'px-2 py-1 rounded font-medium cursor-pointer',
-            sidebarTab === 'history' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-white'
-          )}
-        >
-          History
-        </button>
+      <div className="flex items-center justify-between gap-1 border-b border-slate-800 pb-2">
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setSidebarTab('explorer')}
+            className={cn(
+              'px-2 py-1 rounded font-medium cursor-pointer',
+              sidebarTab === 'explorer' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-white'
+            )}
+          >
+            Files
+          </button>
+          <button
+            type="button"
+            onClick={() => setSidebarTab('history')}
+            className={cn(
+              'inline-flex items-center gap-1 px-2 py-1 rounded font-medium cursor-pointer',
+              sidebarTab === 'history' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-white'
+            )}
+          >
+            <History className="w-3 h-3" />
+            History
+          </button>
+        </div>
+        <span className="font-mono text-[10px] text-slate-500 tabular-nums">
+          {versions.length}v
+        </span>
       </div>
 
       {sidebarTab === 'history' ? (
-        <div className="space-y-2">
-          <div className="flex items-center justify-between px-1">
-            <span className="text-slate-400">Snapshots</span>
-            <button
-              type="button"
-              onClick={() => createSnapshot()}
-              className="text-blue-400 hover:text-blue-300 cursor-pointer"
-            >
-              + Checkpoint
-            </button>
-          </div>
-          {versions.length === 0 ? (
-            <p className="text-slate-500 px-1">No snapshots recorded yet.</p>
-          ) : (
-            versions.map((ver) => (
-              <div
-                key={ver.id}
-                className="rounded bg-slate-950 border border-slate-800 p-2 space-y-1"
-              >
-                <div className="font-medium text-slate-200 truncate">{ver.label}</div>
-                <div className="flex items-center justify-between text-[10px] text-slate-500 tabular-nums">
-                  <span className="inline-flex items-center gap-1">
-                    <Clock className="w-3 h-3" />
-                    {formatRelativeTime(ver.timestamp)}
-                  </span>
-                  <span>{ver.filesCount} files</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => restoreSnapshot(ver.id)}
-                  className="inline-flex items-center gap-1 text-[11px] text-blue-400 hover:text-blue-300 cursor-pointer"
-                >
-                  <RotateCcw className="w-3 h-3" />
-                  Restore
-                </button>
-              </div>
-            ))
-          )}
-        </div>
+        <FileVersionHistorySidebar project={activeProject} />
       ) : (
         <div className="space-y-1">
           <div className="flex items-center justify-between px-1.5 py-1 text-slate-400">
@@ -249,20 +225,32 @@ export function ActiveSessionView() {
           {activeProject.files.map((file) => {
             const active = file.path === selectedFilePath;
             return (
-              <button
+              <div
                 key={file.path}
-                type="button"
-                onClick={() => handleOpenFile(file.path)}
                 className={cn(
-                  'w-full px-2 py-1.5 rounded text-left font-mono flex items-center gap-2 truncate cursor-pointer',
+                  'group flex items-center rounded border',
                   active
-                    ? 'bg-blue-600/20 text-blue-300 border border-blue-500/30'
-                    : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/60 border border-transparent'
+                    ? 'bg-blue-600/20 text-blue-300 border-blue-500/30'
+                    : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/60 border-transparent'
                 )}
               >
-                <FileCode2 className="w-3.5 h-3.5 shrink-0 text-slate-500" />
-                <span className="truncate">{file.path}</span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => handleOpenFile(file.path)}
+                  className="flex-1 min-w-0 px-2 py-1.5 text-left font-mono flex items-center gap-2 truncate cursor-pointer"
+                >
+                  <FileCode2 className="w-3.5 h-3.5 shrink-0 text-slate-500" />
+                  <span className="truncate">{file.path}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleOpenFileHistory(file.path)}
+                  title={`View version history for ${file.path}`}
+                  className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 mr-1 rounded hover:bg-slate-700/70 text-slate-400 hover:text-white cursor-pointer shrink-0 transition-opacity"
+                >
+                  <History className="w-3 h-3" />
+                </button>
+              </div>
             );
           })}
         </div>
@@ -613,6 +601,21 @@ export function ActiveSessionView() {
               System Prompt
             </Button>
 
+            <ProjectToolbar
+              files={toProjectFiles(activeProject.files)}
+              projectName={activeProject.name}
+              disabled={isPipelineRunning}
+              onImport={(files, meta) => {
+                setToolbarError(null);
+                void importProjectFromFiles(
+                  files,
+                  meta?.name ?? '',
+                  meta?.source ?? 'Local Archive'
+                );
+              }}
+              onError={setToolbarError}
+            />
+
             <Button variant="secondary" size="sm" onClick={handleSaveProject}>
               <Save className="w-3.5 h-3.5" />
               {savedNotice ? 'Saved' : 'Save'}
@@ -624,6 +627,22 @@ export function ActiveSessionView() {
             </Button>
           </div>
         </header>
+      )}
+
+      {!zen && toolbarError && (
+        <div className="px-4 py-2 bg-rose-950/60 border-b border-rose-800/70 flex items-center justify-between gap-3 text-xs text-rose-200 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+            <span className="truncate">{toolbarError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setToolbarError(null)}
+            className="text-rose-300 hover:text-white shrink-0 cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
       )}
 
       {/* Agent Pipeline Stepper (hidden in Zen Mode) */}

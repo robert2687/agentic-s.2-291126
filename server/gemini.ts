@@ -1,6 +1,6 @@
 import { Type } from '@google/genai';
 import { z } from 'zod';
-import type { AgentId } from '../shared/types.js';
+import type { AgentId, AttachmentPayload } from '../shared/types.js';
 import { extractJson } from './agents/parse.js';
 import {
   completeWith,
@@ -95,6 +95,7 @@ export interface TextGenerationOptions {
   model?: string;
   systemInstruction: string;
   prompt: string;
+  attachments?: AttachmentPayload[];
   temperature?: number;
   maxTokens?: number;
   signal?: AbortSignal;
@@ -109,7 +110,7 @@ export async function generateText(options: TextGenerationOptions): Promise<stri
   const result = await completeWith(effectiveSpec, {
     messages: [
       { role: 'system', content: options.systemInstruction },
-      { role: 'user', content: options.prompt },
+      { role: 'user', content: options.prompt, attachments: options.attachments },
     ],
     temperature: options.temperature,
     maxTokens: options.maxTokens,
@@ -126,6 +127,7 @@ export interface StructuredGeminiOptions<T> {
   model?: string;
   systemInstruction: string;
   prompt: string;
+  attachments?: AttachmentPayload[];
   temperature?: number;
   maxTokens?: number;
   signal?: AbortSignal;
@@ -164,7 +166,7 @@ export async function generateStructuredJson<T>(
       const result = await completeWith(effectiveSpec, {
         messages: [
           { role: 'system', content: systemContent },
-          { role: 'user', content: `${options.prompt}${retryHint}` },
+          { role: 'user', content: `${options.prompt}${retryHint}`, attachments: options.attachments },
         ],
         temperature: options.temperature,
         maxTokens: options.maxTokens,
