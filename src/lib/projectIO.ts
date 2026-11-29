@@ -138,3 +138,33 @@ export function toProjectFileArray(files: ProjectFiles): ProjectFile[] {
       language: detectFileLanguage(path),
     }));
 }
+
+export function sanitizeAssetFileName(name: string): string {
+  const clean = name
+    .trim()
+    .replace(/[^a-zA-Z0-9._-]/g, '-')
+    .replace(/^-+/, '');
+  return clean || 'asset.png';
+}
+
+/** Read user image/static files as real project assets under public/assets/ (Uint8Array for binary). */
+export async function filesFromAssetUploads(
+  list: FileList | File[],
+  targetDir = 'public/assets'
+): Promise<ProjectFiles> {
+  const out: ProjectFiles = {};
+  const cleanDir = targetDir.replace(/^\/+|\/+$/g, '');
+  for (const file of Array.from(list)) {
+    if (file.size > MAX_FILE_BYTES) {
+      throw new Error(`${file.name}: asset is larger than 2 MB.`);
+    }
+    const safeName = sanitizeAssetFileName(file.name);
+    const assetPath = cleanDir ? `${cleanDir}/${safeName}` : safeName;
+    if (TEXT_EXT.test(safeName)) {
+      out[assetPath] = await file.text();
+    } else {
+      out[assetPath] = new Uint8Array(await file.arrayBuffer());
+    }
+  }
+  return out;
+}

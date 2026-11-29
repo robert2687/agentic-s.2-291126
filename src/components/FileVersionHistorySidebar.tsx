@@ -201,7 +201,7 @@ export function FileVersionHistorySidebar({ project }: { project: ProjectState }
           {/* File selector */}
           <div className="space-y-1">
             <div className="flex items-center justify-between text-[11px] text-slate-400">
-              <span>File history</span>
+              <span className="font-medium text-slate-300">File History</span>
               {hasUnchangedEntries && (
                 <button
                   type="button"

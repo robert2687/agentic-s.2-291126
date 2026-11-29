@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Editor, { DiffEditor, loader } from '@monaco-editor/react';
 import * as monaco from 'monaco-editor';
 import editorWorker from 'monaco-editor/editor/editor.worker?worker';
@@ -7,12 +7,15 @@ import htmlWorker from 'monaco-editor/language/html/html.worker?worker';
 import jsonWorker from 'monaco-editor/language/json/json.worker?worker';
 import tsWorker from 'monaco-editor/language/typescript/ts.worker?worker';
 import {
+  Check,
   Clock,
+  Copy,
   Eye,
   FileCode2,
   FilePlus2,
   GitCompare,
   History,
+  ImagePlus,
   RotateCcw,
   X,
 } from 'lucide-react';
@@ -51,10 +54,14 @@ function detectMonacoLanguage(filePath: string): string {
 
 export function CodeEditorPanel({ files }: { files: ProjectFile[] }) {
   const updateActiveFile = useStudioStore((s) => s.updateActiveFile);
+  const addProjectAssets = useStudioStore((s) => s.addProjectAssets);
   const restoreFileSnapshot = useStudioStore((s) => s.restoreFileSnapshot);
   const projects = useStudioStore((s) => s.projects);
   const activeProjectId = useStudioStore((s) => s.activeProjectId);
   const theme = useStudioStore((s) => s.theme);
+
+  const assetInputRef = useRef<HTMLInputElement>(null);
+  const [copiedPath, setCopiedPath] = useState<string | null>(null);
 
   const selectedFilePath = useLayoutStore((s) => s.selectedFilePath);
   const setSelectedFilePath = useLayoutStore((s) => s.setSelectedFilePath);
@@ -130,6 +137,25 @@ export function CodeEditorPanel({ files }: { files: ProjectFile[] }) {
         <div className="h-9 px-3 flex items-center justify-between border-b border-slate-800 text-xs font-medium text-slate-300">
           <span>Files</span>
           <div className="flex items-center gap-1">
+            <input
+              ref={assetInputRef}
+              type="file"
+              accept="image/*"
+              multiple
+              hidden
+              onChange={(e) => {
+                const list = e.target.files;
+                if (list?.length) {
+                  void addProjectAssets(list).then((added) => {
+                    if (added[0]) {
+                      setInspectedVersionId(null);
+                      setSelectedFilePath(added[0]);
+                    }
+                  });
+                }
+                e.target.value = '';
+              }}
+            />
             <button
               type="button"
               onClick={() => handleOpenFileHistory(selectedPath)}
@@ -137,6 +163,14 @@ export function CodeEditorPanel({ files }: { files: ProjectFile[] }) {
               className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
             >
               <History className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => assetInputRef.current?.click()}
+              title="Upload image asset to public/assets/"
+              className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
+            >
+              <ImagePlus className="w-3.5 h-3.5" />
             </button>
             <button
               type="button"
@@ -334,10 +368,37 @@ export function CodeEditorPanel({ files }: { files: ProjectFile[] }) {
                   className="max-h-72 max-w-full rounded border border-slate-800 bg-slate-900/60 p-2 object-contain"
                 />
               )}
-              <div className="space-y-1">
+              <div className="space-y-2">
                 <div className="font-mono text-xs text-slate-200">{activeFile.path}</div>
+                {activeFile.path.startsWith('public/') && (
+                  <div className="flex items-center justify-center gap-2">
+                    <code className="rounded bg-slate-900 border border-slate-800 px-2 py-1 text-[11px] font-mono text-emerald-300">
+                      {`<img src="/${activeFile.path.slice('public/'.length)}" />`}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const snippet = `<img src="/${activeFile.path.slice('public/'.length)}" alt="" />`;
+                        void navigator.clipboard?.writeText(snippet);
+                        setCopiedPath(activeFile.path);
+                        setTimeout(() => setCopiedPath(null), 1500);
+                      }}
+                      className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800 hover:bg-slate-700 px-2 py-1 text-[11px] text-slate-200 cursor-pointer"
+                    >
+                      {copiedPath === activeFile.path ? (
+                        <>
+                          <Check className="w-3 h-3 text-emerald-400" /> Copied
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3 h-3" /> Copy tag
+                        </>
+                      )}
+                    </button>
+                  </div>
+                )}
                 <div className="text-[11px] text-slate-500">
-                  Binary asset (stored as base64 data URI, mounted as raw bytes in WebContainer)
+                  Binary asset (mounted as raw bytes in WebContainer and resolved in sandboxed preview)
                 </div>
               </div>
             </div>

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -13,6 +13,7 @@ import {
   FilePlus2,
   FlaskConical,
   History,
+  ImagePlus,
   Loader2,
   Minimize2,
   Save,
@@ -79,6 +80,7 @@ export function ActiveSessionView() {
   const setActiveNav = useStudioStore((s) => s.setActiveNav);
   const updateAgentConfig = useStudioStore((s) => s.updateAgentConfig);
   const updateActiveFile = useStudioStore((s) => s.updateActiveFile);
+  const addProjectAssets = useStudioStore((s) => s.addProjectAssets);
   const importProjectFromFiles = useStudioStore((s) => s.importProjectFromFiles);
 
   const open = useLayoutStore((s) => s.open);
@@ -96,6 +98,7 @@ export function ActiveSessionView() {
   const setSelectedFilePath = useWorkbenchUiStore((s) => s.setSelectedFilePath);
   const setInspectedVersionId = useWorkbenchUiStore((s) => s.setInspectedVersionId);
 
+  const assetUploadRef = useRef<HTMLInputElement>(null);
   const [streamTab, setStreamTab] = useState<'stream' | 'artifacts'>('stream');
   const [promptModalOpen, setPromptModalOpen] = useState(false);
   const [selectedAgentForEdit, setSelectedAgentForEdit] = useState<AgentId>('coder');
@@ -194,12 +197,12 @@ export function ActiveSessionView() {
             type="button"
             onClick={() => setSidebarTab('history')}
             className={cn(
-              'inline-flex items-center gap-1 px-2 py-1 rounded font-medium cursor-pointer',
+              'inline-flex items-center gap-1 px-2 py-1 rounded font-medium cursor-pointer whitespace-nowrap',
               sidebarTab === 'history' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-white'
             )}
           >
             <History className="w-3 h-3" />
-            History
+            File History
           </button>
         </div>
         <span className="font-mono text-[10px] text-slate-500 tabular-nums">
@@ -213,14 +216,40 @@ export function ActiveSessionView() {
         <div className="space-y-1">
           <div className="flex items-center justify-between px-1.5 py-1 text-slate-400">
             <span className="font-medium truncate">{activeProject.name}</span>
-            <button
-              type="button"
-              onClick={handleNewFile}
-              title="New file"
-              className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
-            >
-              <FilePlus2 className="w-3.5 h-3.5" />
-            </button>
+            <div className="flex items-center gap-0.5 shrink-0">
+              <input
+                ref={assetUploadRef}
+                type="file"
+                accept="image/*"
+                multiple
+                hidden
+                onChange={(e) => {
+                  const list = e.target.files;
+                  if (list?.length) {
+                    void addProjectAssets(list).then((added) => {
+                      if (added[0]) handleOpenFile(added[0]);
+                    });
+                  }
+                  e.target.value = '';
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => assetUploadRef.current?.click()}
+                title="Upload image asset to public/assets/"
+                className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
+              >
+                <ImagePlus className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={handleNewFile}
+                title="New file"
+                className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
+              >
+                <FilePlus2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
           {activeProject.files.map((file) => {
             const active = file.path === selectedFilePath;

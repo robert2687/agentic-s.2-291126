@@ -7,6 +7,10 @@ export interface Attachment {
   data: string;
   /** small preview for the UI (images only) */
   previewUrl?: string;
+  /** original raw bytes kept client-side so an image can also be saved to public/assets/ */
+  assetBytes?: Uint8Array;
+  /** when true, inject this image into public/assets/<name> before starting the runtime */
+  saveAsAsset?: boolean;
 }
 
 const MAX_IMAGES = 4;
@@ -21,6 +25,7 @@ async function processImage(file: File): Promise<Attachment> {
   if (file.size > MAX_IMAGE_INPUT_BYTES) {
     throw new Error(`${file.name}: image is larger than 8 MB`);
   }
+  const assetBytes = new Uint8Array(await file.arrayBuffer());
   const bitmap = await createImageBitmap(file);
   const scale = Math.min(1, MAX_IMAGE_SIDE / Math.max(bitmap.width, bitmap.height));
   const canvas = document.createElement('canvas');
@@ -36,6 +41,8 @@ async function processImage(file: File): Promise<Attachment> {
     mimeType: 'image/jpeg',
     data: dataUrl.split(',')[1],
     previewUrl: dataUrl,
+    assetBytes,
+    saveAsAsset: false,
   };
 }
 

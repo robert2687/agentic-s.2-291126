@@ -76,19 +76,26 @@ export const PatchOutputSchema = z.object({
 });
 
 export const AttachmentSchema = z.object({
-  id: z.string().min(1).max(120),
-  name: z.string().min(1).max(260),
+  id: z.string().min(1).max(120).optional(),
+  name: z.string().min(1).max(200),
   kind: z.enum(['image', 'text']),
-  mimeType: z.string().min(1).max(120),
-  data: z.string().max(4_000_000),
+  mimeType: z.string().min(1).max(100),
+  data: z.string().max(3_000_000), // ~2 MB of base64 per image
 });
+
+const AttachmentsListSchema = z
+  .array(AttachmentSchema)
+  .max(8)
+  .default([])
+  .refine((a) => a.filter((x) => x.kind === 'image').length <= 4, 'Max 4 images')
+  .refine((a) => a.filter((x) => x.kind === 'text').length <= 4, 'Max 4 text files');
 
 export const GenerateRequestSchema = z.object({
   projectId: z.string().optional(),
   prompt: z.string().min(4, 'Prompt must be at least 4 characters').max(8000),
   stack: z.array(z.string()).min(1).max(10),
   model: z.string().min(1).max(120).optional(),
-  attachments: z.array(AttachmentSchema).max(8).optional(),
+  attachments: AttachmentsListSchema.optional(),
   agentOverrides: z
     .record(
       z.string(),
@@ -107,7 +114,7 @@ export const RefineRequestSchema = z.object({
   model: z.string().min(1).max(120).optional(),
   currentFiles: z.array(ProjectFileSchema),
   prd: PrdArtifactSchema.optional(),
-  attachments: z.array(AttachmentSchema).max(8).optional(),
+  attachments: AttachmentsListSchema.optional(),
 });
 
 export const PatchRequestSchema = z.object({

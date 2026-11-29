@@ -1,9 +1,12 @@
-import type { AttachmentPayload } from '../../shared/types.js';
+export interface ImagePart {
+  mimeType: string;
+  data: string; // base64 without the data: prefix
+}
 
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant';
   content: string;
-  attachments?: AttachmentPayload[];
+  images?: ImagePart[]; // only user messages, only for vision-capable models
 }
 
 export interface CompletionRequest {

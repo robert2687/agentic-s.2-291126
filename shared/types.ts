@@ -153,7 +153,7 @@ export interface ServerCapabilities {
 }
 
 export interface AttachmentPayload {
-  id: string;
+  id?: string;
   name: string;
   kind: 'image' | 'text';
   mimeType: string;

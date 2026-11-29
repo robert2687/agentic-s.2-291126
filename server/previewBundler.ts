@@ -150,6 +150,12 @@ if (rootEl) {
               return { path: resolvedAlias, namespace: 'virtual-file' };
             }
           }
+          if (
+            (args.path.startsWith('.') || args.path.startsWith('@/')) &&
+            /\.(png|jpe?g|gif|webp|ico|woff2?|ttf|eot|wasm|mp3|wav|mp4|pdf)$/i.test(args.path)
+          ) {
+            return { path: args.path, namespace: 'virtual-binary-stub' };
+          }
         }
 
         // Resolve allowed UI/runtime dependencies from host workspace node_modules
@@ -171,6 +177,11 @@ if (rootEl) {
 
       build.onLoad({ filter: /.*/, namespace: 'virtual-css' }, () => ({
         contents: '',
+        loader: 'js',
+      }));
+
+      build.onLoad({ filter: /.*/, namespace: 'virtual-binary-stub' }, () => ({
+        contents: 'export default "";',
         loader: 'js',
       }));
 

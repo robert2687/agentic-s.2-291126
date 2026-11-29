@@ -98,6 +98,26 @@ export const AttachmentBar = forwardRef<AttachmentBarHandle, Props>(function Att
                 <FileText size={14} className="text-blue-500 dark:text-blue-400 shrink-0" />
               )}
               <span className="max-w-[160px] truncate font-mono text-[11px]">{a.name}</span>
+              {a.kind === 'image' && a.assetBytes && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChange(
+                      items.map((x) =>
+                        x.id === a.id ? { ...x, saveAsAsset: !x.saveAsAsset } : x
+                      )
+                    )
+                  }
+                  title="Include original image at public/assets/ for <img src=&quot;/assets/...&quot; />"
+                  className={`rounded px-1.5 py-0.5 text-[10px] font-medium border transition-colors cursor-pointer ${
+                    a.saveAsAsset
+                      ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border-emerald-500/40'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-700 hover:text-slate-900 dark:hover:text-slate-200'
+                  }`}
+                >
+                  {a.saveAsAsset ? 'Asset ✓' : '+ Asset'}
+                </button>
+              )}
               <button
                 type="button"
                 aria-label={`Remove ${a.name}`}

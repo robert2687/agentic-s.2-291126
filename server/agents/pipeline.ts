@@ -493,7 +493,9 @@ STRICT RULES:
     );
 
     const srcOnlyBlocks = state.files
-      .filter((f) => f.path.startsWith('src/'))
+      .filter(
+        (f) => f.path.startsWith('src/') && f.language !== 'binary' && !f.content.startsWith('data:')
+      )
       .map((f) => `<<<FILE: ${f.path}>>>\n${f.content}\n<<<END>>>`)
       .join('\n\n');
 
@@ -812,7 +814,9 @@ Output ONLY the files under src/ that need to change (do NOT output src/main.tsx
 No markdown fences, no prose outside file blocks.`;
 
   const srcFilesText = params.currentFiles
-    .filter((f) => f.path.startsWith('src/'))
+    .filter(
+      (f) => f.path.startsWith('src/') && f.language !== 'binary' && !f.content.startsWith('data:')
+    )
     .map((f) => `<<<FILE: ${f.path}>>>\n${f.content}\n<<<END>>>`)
     .join('\n\n');
 

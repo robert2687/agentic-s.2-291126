@@ -29,10 +29,30 @@ import {
 import { useStudioStore } from '../store/useStudioStore';
 import { Badge, Button } from './ui/primitives';
 
-function buildSandboxedSrcDoc(js: string, css: string, sessionToken: string): string {
+function buildPublicAssetMap(files: ProjectState['files']): Record<string, string> {
+  const map: Record<string, string> = {};
+  for (const f of files) {
+    if (!f.path.startsWith('public/')) continue;
+    const urlPath = `/${f.path.slice('public/'.length)}`;
+    if (f.content.startsWith('data:')) {
+      map[urlPath] = f.content;
+    } else if (f.path.toLowerCase().endsWith('.svg')) {
+      map[urlPath] = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(f.content)}`;
+    }
+  }
+  return map;
+}
+
+function buildSandboxedSrcDoc(
+  js: string,
+  css: string,
+  sessionToken: string,
+  publicAssets: Record<string, string> = {}
+): string {
   const safeJs = js.replace(/<\/script/gi, '<\\/script');
   const safeCss = css.replace(/<\/style/gi, '<\\/style');
   const tokenJson = JSON.stringify(sessionToken);
+  const assetsJson = JSON.stringify(publicAssets).replace(/<\/script/gi, '<\\/script');
 
   return `<!doctype html>
 <html lang="en" class="dark">
@@ -92,6 +112,32 @@ function buildSandboxedSrcDoc(js: string, css: string, sessionToken: string): st
         });
 
         window.__AGENTIC_REPORT_ERROR__ = reportError;
+
+        var ASSETS = ${assetsJson};
+        if (ASSETS && Object.keys(ASSETS).length > 0) {
+          var resolveAsset = function (val) {
+            if (typeof val !== 'string') return val;
+            if (ASSETS[val]) return ASSETS[val];
+            if (val.charAt(0) !== '/' && ASSETS['/' + val]) return ASSETS['/' + val];
+            return val;
+          };
+          var srcDesc = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src');
+          if (srcDesc && srcDesc.set) {
+            Object.defineProperty(HTMLImageElement.prototype, 'src', {
+              configurable: true,
+              enumerable: srcDesc.enumerable,
+              get: srcDesc.get,
+              set: function (v) { srcDesc.set.call(this, resolveAsset(v)); }
+            });
+          }
+          var origSetAttr = Element.prototype.setAttribute;
+          Element.prototype.setAttribute = function (name, value) {
+            if (this instanceof HTMLImageElement && String(name).toLowerCase() === 'src') {
+              return origSetAttr.call(this, name, resolveAsset(value));
+            }
+            return origSetAttr.call(this, name, value);
+          };
+        }
       })();
     </script>
     <script>
@@ -202,6 +248,10 @@ export function PreviewFrame({ project }: { project: ProjectState }) {
 
       setIsBundling(true);
       setRuntimeError(null);
+      if (!sameProject) {
+        setWebContainerUrl(null);
+        lastAutoHealKeyRef.current = '';
+      }
       wcBootedProjectRef.current = project.id;
       wcFilesSnapshotRef.current = fileMap;
 
@@ -272,7 +322,9 @@ export function PreviewFrame({ project }: { project: ProjectState }) {
         }
       } else if (res.js !== undefined) {
         clearProblems();
-        setSrcDoc(buildSandboxedSrcDoc(res.js, res.css ?? '', token));
+        setSrcDoc(
+          buildSandboxedSrcDoc(res.js, res.css ?? '', token, buildPublicAssetMap(project.files))
+        );
         appendOutputLine('Preview bundle compiled cleanly.');
       }
     } catch (err) {
@@ -633,6 +685,29 @@ export function PreviewFrame({ project }: { project: ProjectState }) {
                     <FileText className="w-3 h-3 text-blue-400 shrink-0" />
                   )}
                   <span className="max-w-[120px] truncate font-mono">{att.name}</span>
+                  {att.kind === 'image' && att.assetBytes && (
+                    <button
+                      type="button"
+                      data-no-drag="true"
+                      onClick={() =>
+                        setRefineAttachments((prev) =>
+                          prev.map((item) =>
+                            item.id === att.id
+                              ? { ...item, saveAsAsset: !item.saveAsAsset }
+                              : item
+                          )
+                        )
+                      }
+                      title="Include original image at public/assets/ for <img src=&quot;/assets/...&quot; />"
+                      className={`rounded px-1 py-0.5 text-[10px] font-medium border transition-colors cursor-pointer ${
+                        att.saveAsAsset
+                          ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                          : 'bg-slate-900 text-slate-400 border-slate-700 hover:text-slate-200'
+                      }`}
+                    >
+                      {att.saveAsAsset ? 'Asset ✓' : '+ Asset'}
+                    </button>
+                  )}
                   <button
                     type="button"
                     data-no-drag="true"

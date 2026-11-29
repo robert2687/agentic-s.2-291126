@@ -13,7 +13,12 @@ import type {
   TemplateItem,
 } from '../../shared/types';
 import { STARTER_TEMPLATES } from '../data/templates';
-import { toProjectFileArray } from '../lib/projectIO';
+import type { Attachment } from '../lib/attachments';
+import {
+  filesFromAssetUploads,
+  sanitizeAssetFileName,
+  toProjectFileArray,
+} from '../lib/projectIO';
 import { studioApi } from '../services/api';
 import type { ProjectFiles } from '../services/webcontainer';
 
@@ -120,6 +125,8 @@ function filesMatchSnapshot(a: ProjectFile[], b: ProjectFile[] | undefined): boo
   return a.every((f) => byPath.get(f.path) === f.content);
 }
 
+const fileEditSnapshotTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
 interface StudioStore {
   activeNav: NavSection;
   sidebarCollapsed: boolean;
@@ -170,6 +177,7 @@ interface StudioStore {
   ) => Promise<void>;
 
   updateActiveFile: (path: string, content: string) => void;
+  addProjectAssets: (files: FileList | File[]) => Promise<string[]>;
   setActiveProjectModel: (model: string) => void;
   createSnapshot: (label?: string, authorAgent?: AgentId | 'user') => void;
   restoreSnapshot: (versionId: string) => void;
@@ -179,11 +187,11 @@ interface StudioStore {
     prompt: string,
     stack: string[],
     model?: string,
-    attachments?: AttachmentPayload[]
+    attachments?: Array<Attachment | AttachmentPayload>
   ) => Promise<void>;
   refineActiveApp: (
     refinementPrompt: string,
-    attachments?: AttachmentPayload[]
+    attachments?: Array<Attachment | AttachmentPayload>
   ) => Promise<void>;
   triggerPatcher: (
     errorMessage: string,
@@ -543,23 +551,114 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
     }
   },
 
+  addProjectAssets: async (fileList) => {
+    const { projects, activeProjectId } = get();
+    if (!activeProjectId) return [];
+    const assetMap = await filesFromAssetUploads(fileList, 'public/assets');
+    const addedAssets = toProjectFileArray(assetMap);
+    if (addedAssets.length === 0) return [];
+
+    let updatedProject: ProjectState | null = null;
+    const nextProjects = projects.map((p) => {
+      if (p.id !== activeProjectId) return p;
+      const mergedMap = new Map<string, ProjectFile>(p.files.map((f) => [f.path, f]));
+      for (const asset of addedAssets) {
+        mergedMap.set(asset.path, asset);
+      }
+      const nextFiles = Array.from(mergedMap.values());
+      const existingVersions = p.versions ?? [];
+      const snap = makeVersion(
+        nextFiles,
+        `v${existingVersions.length + 1} · Added ${addedAssets.length} asset${addedAssets.length > 1 ? 's' : ''}`,
+        'user'
+      );
+      updatedProject = {
+        ...p,
+        files: nextFiles,
+        versions: [snap, ...existingVersions].slice(0, 25),
+        updatedAt: new Date().toISOString(),
+      };
+      return updatedProject;
+    });
+
+    if (!updatedProject) return [];
+    saveToLocalStorage(LS_PROJECTS_KEY, nextProjects);
+    set({ projects: nextProjects });
+
+    for (const asset of addedAssets) {
+      const publicUrl = asset.path.startsWith('public/')
+        ? `/${asset.path.slice('public/'.length)}`
+        : `/${asset.path}`;
+      get().appendTerminalLine(
+        `\x1b[36m[assets]\x1b[0m Added ${asset.path} (use <img src="${publicUrl}" />)`
+      );
+      get().appendOutputLine(`Added project asset ${asset.path} -> ${publicUrl}`);
+    }
+
+    await studioApi.saveProject(updatedProject).catch(() => {});
+    return addedAssets.map((a) => a.path);
+  },
+
   updateActiveFile: (path, content) => {
     const { projects, activeProjectId } = get();
     if (!activeProjectId) return;
+    const active = projects.find((p) => p.id === activeProjectId);
+    if (!active) return;
+
+    const existingFile = active.files.find((f) => f.path === path);
+    if (existingFile && existingFile.content === content) return;
+
+    const isNewFile = !existingFile;
+    const shortName = path.split('/').pop() || path;
     const nextProjects = projects.map((p) => {
       if (p.id !== activeProjectId) return p;
-      const exists = p.files.some((f) => f.path === path);
-      const nextFiles: ProjectFile[] = exists
+      const nextFiles: ProjectFile[] = existingFile
         ? p.files.map((f) => (f.path === path ? { ...f, content } : f))
         : [...p.files, { path, content, language: 'typescript' }];
+      const existingVersions = p.versions ?? [];
+      const nextVersions = isNewFile
+        ? [
+            makeVersion(nextFiles, `v${existingVersions.length + 1} · Created ${shortName}`, 'user'),
+            ...existingVersions,
+          ].slice(0, 25)
+        : existingVersions;
       return {
         ...p,
         files: nextFiles,
+        versions: nextVersions,
         updatedAt: new Date().toISOString(),
       };
     });
     saveToLocalStorage(LS_PROJECTS_KEY, nextProjects);
     set({ projects: nextProjects });
+
+    const timerKey = `${activeProjectId}:${path}`;
+    const prevTimer = fileEditSnapshotTimers.get(timerKey);
+    if (prevTimer) clearTimeout(prevTimer);
+
+    if (!isNewFile) {
+      const timer = setTimeout(() => {
+        fileEditSnapshotTimers.delete(timerKey);
+        const currentProjects = get().projects;
+        const target = currentProjects.find((p) => p.id === activeProjectId);
+        if (!target) return;
+        const existingVersions = target.versions ?? [];
+        if (filesMatchSnapshot(target.files, existingVersions[0]?.files)) return;
+        const snap = makeVersion(
+          target.files,
+          `v${existingVersions.length + 1} · Edited ${shortName}`,
+          'user'
+        );
+        const updatedProjects = currentProjects.map((p) =>
+          p.id === activeProjectId
+            ? { ...p, versions: [snap, ...existingVersions].slice(0, 25) }
+            : p
+        );
+        saveToLocalStorage(LS_PROJECTS_KEY, updatedProjects);
+        set({ projects: updatedProjects });
+      }, 1200);
+      fileEditSnapshotTimers.set(timerKey, timer);
+    }
   },
 
   setActiveProjectModel: (model) => {
@@ -636,6 +735,13 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
     const currentFile = active.files.find((f) => f.path === filePath);
     if (currentFile && currentFile.content === targetFile.content) return;
 
+    const timerKey = `${active.id}:${filePath}`;
+    const pendingTimer = fileEditSnapshotTimers.get(timerKey);
+    if (pendingTimer) {
+      clearTimeout(pendingTimer);
+      fileEditSnapshotTimers.delete(timerKey);
+    }
+
     const shortName = filePath.split('/').pop() || filePath;
     let nextVersions = existing;
     if (!filesMatchSnapshot(active.files, existing[0]?.files)) {
@@ -688,6 +794,24 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
       data,
     }));
 
+    const localAssetMap: ProjectFiles = {};
+    const localPublicUrls: string[] = [];
+    for (const att of attachments ?? []) {
+      const candidate = att as Attachment;
+      if (candidate.kind === 'image' && candidate.saveAsAsset && candidate.assetBytes) {
+        const safeName = sanitizeAssetFileName(candidate.name);
+        localAssetMap[`public/assets/${safeName}`] = candidate.assetBytes;
+        localPublicUrls.push(`/assets/${safeName}`);
+      }
+    }
+    const localAssetFiles = toProjectFileArray(localAssetMap);
+    const effectivePrompt =
+      localPublicUrls.length > 0
+        ? `${prompt}\n\nLocal static image assets pre-loaded in public/ (reference directly via ${localPublicUrls
+            .map((u) => `<img src="${u}" />`)
+            .join(', ')}).`
+        : prompt;
+
     const draftProject: ProjectState = {
       id: projectId,
       name: 'Generating App...',
@@ -698,7 +822,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
       status: 'Building',
       createdAt: now,
       updatedAt: now,
-      files: STARTER_TEMPLATES[0].files,
+      files: [...STARTER_TEMPLATES[0].files, ...localAssetFiles],
       logs: [],
       versions: [],
       usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0, estimatedCostUsd: 0 },
@@ -741,7 +865,14 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 
     try {
       const completed = await studioApi.runGeneratePipeline(
-        { projectId, prompt, stack, model, attachments: cleanAttachments, agentOverrides },
+        {
+          projectId,
+          prompt: effectivePrompt,
+          stack,
+          model,
+          attachments: cleanAttachments,
+          agentOverrides,
+        },
         (event) => {
           get().appendTerminalLine(
             `\x1b[35m[${event.agent}]\x1b[0m (${event.status}) ${event.message}`
@@ -760,20 +891,40 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
         abort.signal
       );
 
+      let finalCompleted = completed;
+      if (localAssetFiles.length > 0) {
+        const mergedMap = new Map<string, ProjectFile>(completed.files.map((f) => [f.path, f]));
+        for (const asset of localAssetFiles) {
+          mergedMap.set(asset.path, asset);
+        }
+        const filesWithAssets = Array.from(mergedMap.values());
+        const updatedVersions = (completed.versions ?? []).map((v, idx) =>
+          idx === 0
+            ? { ...v, filesCount: filesWithAssets.length, files: filesWithAssets.map((f) => ({ ...f })) }
+            : v
+        );
+        finalCompleted = {
+          ...completed,
+          files: filesWithAssets,
+          versions: updatedVersions,
+        };
+        await studioApi.saveProject(finalCompleted).catch(() => {});
+      }
+
       set((s) => {
-        const nextProjects = s.projects.map((p) => (p.id === projectId ? completed : p));
+        const nextProjects = s.projects.map((p) => (p.id === projectId ? finalCompleted : p));
         saveToLocalStorage(LS_PROJECTS_KEY, nextProjects);
         return {
           projects: nextProjects,
           isPipelineRunning: false,
           currentAgent: null,
-          pipelineError: completed.escalated ? 'Patcher escalated after 3 attempts.' : null,
+          pipelineError: finalCompleted.escalated ? 'Patcher escalated after 3 attempts.' : null,
         };
       });
       get().appendTerminalLine(
-        `\x1b[32m[ready]\x1b[0m "${completed.name}" compiled cleanly (${completed.files.length} files).`
+        `\x1b[32m[ready]\x1b[0m "${finalCompleted.name}" compiled cleanly (${finalCompleted.files.length} files).`
       );
-      get().appendOutputLine(`Generation complete: "${completed.name}" (${completed.files.length} files).`);
+      get().appendOutputLine(`Generation complete: "${finalCompleted.name}" (${finalCompleted.files.length} files).`);
     } catch (err) {
       const aborted = abort.signal.aborted;
       const msg = aborted
@@ -825,13 +976,36 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
     const abort = new AbortController();
     activePipelineAbort = abort;
 
+    const localAssetMap: ProjectFiles = {};
+    const localPublicUrls: string[] = [];
+    for (const att of attachments ?? []) {
+      const candidate = att as Attachment;
+      if (candidate.kind === 'image' && candidate.saveAsAsset && candidate.assetBytes) {
+        const safeName = sanitizeAssetFileName(candidate.name);
+        localAssetMap[`public/assets/${safeName}`] = candidate.assetBytes;
+        localPublicUrls.push(`/assets/${safeName}`);
+      }
+    }
+    const localAssetFiles = toProjectFileArray(localAssetMap);
+    const effectiveRefinePrompt =
+      localPublicUrls.length > 0
+        ? `${refinementPrompt}\n\nLocal static image assets pre-loaded in public/ (reference directly via ${localPublicUrls
+            .map((u) => `<img src="${u}" />`)
+            .join(', ')}).`
+        : refinementPrompt;
+
+    const isBinaryFile = (f: ProjectFile) =>
+      f.language === 'binary' || f.content.startsWith('data:');
+    const textFiles = active.files.filter((f) => !isBinaryFile(f));
+    const localBinaryFiles = active.files.filter(isBinaryFile);
+
     try {
       const result = await studioApi.runRefinePipeline(
         {
           projectId: active.id,
-          refinementPrompt,
+          refinementPrompt: effectiveRefinePrompt,
           model: active.model,
-          currentFiles: active.files,
+          currentFiles: textFiles,
           prd: active.prd,
           attachments: cleanAttachments,
         },
@@ -851,9 +1025,20 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
         abort.signal
       );
 
+      const mergedFilesMap = new Map<string, ProjectFile>(
+        localBinaryFiles.map((f) => [f.path, f])
+      );
+      for (const f of result.files) {
+        mergedFilesMap.set(f.path, f);
+      }
+      for (const asset of localAssetFiles) {
+        mergedFilesMap.set(asset.path, asset);
+      }
+      const mergedFiles = Array.from(mergedFilesMap.values());
+
       const existingVersions = active.versions ?? [];
       const snap = makeVersion(
-        result.files,
+        mergedFiles,
         `v${existingVersions.length + 1} · Refinement`,
         'coder'
       );
@@ -870,7 +1055,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 
       const updated: ProjectState = {
         ...active,
-        files: result.files,
+        files: mergedFiles,
         prd: result.prd ?? active.prd,
         logs: [...active.logs, ...result.logs],
         versions: [snap, ...existingVersions].slice(0, 25),
@@ -939,13 +1124,18 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
     const abort = new AbortController();
     activePipelineAbort = abort;
 
+    const isBinaryFile = (f: ProjectFile) =>
+      f.language === 'binary' || f.content.startsWith('data:');
+    const textFiles = active.files.filter((f) => !isBinaryFile(f));
+    const localBinaryFiles = active.files.filter(isBinaryFile);
+
     try {
       const result = await studioApi.runPatchPipeline(
         {
           projectId: active.id,
           errorMessage,
           stackTrace,
-          files: active.files,
+          files: textFiles,
           retryCount: active.retryCount,
           model: active.model,
         },
@@ -964,9 +1154,17 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
         abort.signal
       );
 
+      const mergedFilesMap = new Map<string, ProjectFile>(
+        localBinaryFiles.map((f) => [f.path, f])
+      );
+      for (const f of result.updatedFiles) {
+        mergedFilesMap.set(f.path, f);
+      }
+      const mergedUpdatedFiles = Array.from(mergedFilesMap.values());
+
       const existingVersions = active.versions ?? [];
       const snap = makeVersion(
-        result.updatedFiles,
+        mergedUpdatedFiles,
         `v${existingVersions.length + 1} · Patcher Fix #${result.retryCount}`,
         'patcher'
       );
@@ -983,7 +1181,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 
       const updated: ProjectState = {
         ...active,
-        files: result.updatedFiles,
+        files: mergedUpdatedFiles,
         logs: [...active.logs, ...result.logs],
         versions: [snap, ...existingVersions].slice(0, 25),
         usage: {
