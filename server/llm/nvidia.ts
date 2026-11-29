@@ -2,6 +2,8 @@ import type { CompletionRequest, CompletionResult, LLMProvider } from './provide
 
 const BASE_URL = 'https://integrate.api.nvidia.com/v1'; // OpenAI-compatible endpoint
 const MAX_RETRIES = 4;
+const NEMOTRON_MODEL = 'nvidia/nemotron-3-ultra-550b-a55b';
+const NEMOTRON_MAX_TOKENS = 16_384;
 
 export const NVIDIA_DEFAULT_MODELS = [
   'nvidia/nemotron-3-ultra-550b-a55b',
@@ -20,6 +22,7 @@ export class NvidiaProvider implements LLMProvider {
   constructor(private apiKey: string) {}
 
   async complete(req: CompletionRequest): Promise<CompletionResult> {
+    const isNemotron = req.model === NEMOTRON_MODEL;
     const messages = req.messages.map((m) =>
       m.images?.length
         ? {
@@ -41,15 +44,22 @@ export class NvidiaProvider implements LLMProvider {
       const payload: Record<string, unknown> = {
         model: req.model,
         messages,
-        temperature: req.temperature ?? 0.4,
-        max_tokens: isKimiK31
-          ? Math.min(req.maxTokens ?? 16384, 16384)
-          : (req.maxTokens ?? 16000),
+        temperature: req.temperature ?? (isNemotron ? 1 : 0.4),
+        max_tokens: isNemotron
+          ? Math.min(req.maxTokens ?? NEMOTRON_MAX_TOKENS, NEMOTRON_MAX_TOKENS)
+          : isKimiK31
+            ? Math.min(req.maxTokens ?? 16384, 16384)
+            : (req.maxTokens ?? 16000),
         stream: false,
       };
 
       if (isKimiK31) {
         payload.reasoning_effort = 'low';
+      }
+
+      if (isNemotron) {
+        payload.top_p = 0.95;
+        payload.chat_template_kwargs = { enable_thinking: true };
       }
 
       if (req.responseMimeType === 'application/json') {

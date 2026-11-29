@@ -18,7 +18,7 @@ export function SettingsView({ onOpenCompatCheck }: { onOpenCompatCheck: () => v
           Settings
         </h1>
         <p className="text-sm text-slate-600 dark:text-slate-400">
-          Workspace appearance, default Gemini model selection, and server-side credential status.
+          Workspace appearance, default model selection, and server-side credential status.
         </p>
       </header>
 
@@ -99,7 +99,7 @@ export function SettingsView({ onOpenCompatCheck }: { onOpenCompatCheck: () => v
         </div>
 
         <select
-          aria-label="Default Gemini Model"
+          aria-label="Default Model"
           value={defaultModel}
           onChange={(e) => setDefaultModel(e.target.value)}
           className="h-10 rounded-md bg-slate-100 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 px-3 text-sm text-slate-900 dark:text-slate-100"
