@@ -67,6 +67,8 @@ function resolveProviderSpec(rawModel?: string): {
   if (!hasProvider(parsedSpec.provider)) {
     if (parsedSpec.provider === 'nvidia' && hasProvider('gemini')) {
       effectiveSpec = getDefaultModel();
+    } else if (parsedSpec.provider === 'gemini' && hasProvider('nvidia')) {
+      effectiveSpec = 'nvidia:moonshotai/kimi-k3.1-pro';
     } else {
       throw new Error(
         `Provider "${parsedSpec.provider}" is not configured on the server. Set GEMINI_API_KEY or NVIDIA_API_KEY.`

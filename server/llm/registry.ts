@@ -41,10 +41,13 @@ export function listProviderIds(): string[] {
   return [...providers.keys()];
 }
 
-/** Splits "nvidia:nvidia/nemotron-3-ultra-550b-a55b" at the FIRST colon only. */
+/** Splits "nvidia:moonshotai/kimi-k3.1-pro" at the FIRST colon, or routes bare "org/model" NIM IDs to nvidia. */
 export function parseModelSpec(spec: string): { provider: string; model: string } {
   const i = spec.indexOf(':');
   if (i < 1) {
+    if (spec.includes('/') && !spec.startsWith('models/')) {
+      return { provider: 'nvidia', model: spec };
+    }
     // Allow bare Gemini model IDs (e.g. "gemini-4-hydrogen") for backward compatibility
     return { provider: 'gemini', model: spec };
   }

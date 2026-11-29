@@ -87,7 +87,8 @@ function mergeProviderModels(
 
 function getModelProvider(model: string): string {
   const separator = model.indexOf(':');
-  return separator < 0 ? 'gemini' : model.slice(0, separator);
+  if (separator >= 0) return model.slice(0, separator);
+  return model.includes('/') && !model.startsWith('models/') ? 'nvidia' : 'gemini';
 }
 
 function resolveDefaultModel(

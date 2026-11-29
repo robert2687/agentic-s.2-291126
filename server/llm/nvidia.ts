@@ -3,6 +3,12 @@ import type { CompletionRequest, CompletionResult, LLMProvider } from './provide
 const BASE_URL = 'https://integrate.api.nvidia.com/v1'; // OpenAI-compatible endpoint
 const MAX_RETRIES = 4;
 
+export const NVIDIA_DEFAULT_MODELS = [
+  'nvidia/nemotron-3-ultra-550b-a55b',
+  'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
+  'moonshotai/kimi-k3.1-pro',
+];
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Reasoning models may emit <think>...</think>; remove it so only the answer remains. */
@@ -87,13 +93,22 @@ export class NvidiaProvider implements LLMProvider {
     }
   }
 
-  /** Lists model IDs available to your key (OpenAI-style /models endpoint). */
+  /** Lists model IDs available to your key (OpenAI-style /models endpoint), ensuring curated NIM models appear. */
   async listModels(): Promise<string[]> {
-    const res = await fetch(`${BASE_URL}/models`, {
-      headers: { Authorization: `Bearer ${this.apiKey}` },
-    });
-    if (!res.ok) throw new Error(`NVIDIA models ${res.status}`);
-    const data = (await res.json()) as { data: Array<{ id: string }> };
-    return data.data.map((m) => m.id).sort();
+    const merged = new Set<string>(NVIDIA_DEFAULT_MODELS);
+    try {
+      const res = await fetch(`${BASE_URL}/models`, {
+        headers: { Authorization: `Bearer ${this.apiKey}` },
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { data?: Array<{ id: string }> };
+        for (const m of data.data ?? []) {
+          if (m?.id) merged.add(m.id);
+        }
+      }
+    } catch {
+      // Fall back to curated NVIDIA_DEFAULT_MODELS when /models is unreachable
+    }
+    return Array.from(merged).sort();
   }
 }
