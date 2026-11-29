@@ -43,6 +43,7 @@ function writeSse(res: Response, event: string, data: unknown) {
 
 async function startServer() {
   initProviders(process.env, { allowEmpty: true });
+  await studioStore.hydrateFromSupabase();
   const app = express();
   app.set('trust proxy', 1);
 

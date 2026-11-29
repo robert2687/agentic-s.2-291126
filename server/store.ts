@@ -2,6 +2,9 @@ import fs from 'fs';
 import path from 'path';
 import type { AgentConfig, AgentId, ProjectState } from '../shared/types.js';
 import { getDefaultModel, getDefaultModelForAgent } from './gemini.js';
+import { getSupabaseAdmin, hasSupabaseConfig } from './supabase.js';
+
+export { hasSupabaseConfig };
 
 const DATA_DIR = path.resolve(process.cwd(), '.data');
 const STORE_PATH = path.join(DATA_DIR, 'studio.json');
@@ -617,40 +620,79 @@ function writeDiskStore(data: StudioDiskStore): void {
   fs.renameSync(tmpPath, STORE_PATH);
 }
 
-export function hasSupabaseConfig(): boolean {
-  return Boolean(
-    process.env.SUPABASE_URL?.trim() && process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()
-  );
-}
-
 async function syncProjectToSupabase(project: ProjectState): Promise<void> {
-  const url = process.env.SUPABASE_URL?.trim();
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
-  if (!url || !serviceKey) return;
+  const supabaseAdmin = getSupabaseAdmin();
+  if (!supabaseAdmin) return;
 
   try {
-    await fetch(`${url.replace(/\/$/, '')}/rest/v1/agentic_projects`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        apikey: serviceKey,
-        Authorization: `Bearer ${serviceKey}`,
-        Prefer: 'resolution=merge-duplicates',
-      },
-      body: JSON.stringify({
+    await supabaseAdmin.from('agentic_projects').upsert(
+      {
         id: project.id,
         name: project.name,
         status: project.status,
         state: project,
         updated_at: project.updatedAt,
-      }),
-    });
+      },
+      { onConflict: 'id' }
+    );
   } catch {
     // Non-fatal fallback: local file store remains authoritative
   }
 }
 
+async function deleteProjectFromSupabase(id: string): Promise<void> {
+  const supabaseAdmin = getSupabaseAdmin();
+  if (!supabaseAdmin) return;
+
+  try {
+    await supabaseAdmin.from('agentic_projects').delete().eq('id', id);
+  } catch {
+    // Non-fatal fallback
+  }
+}
+
 export const studioStore = {
+  async hydrateFromSupabase(): Promise<void> {
+    const supabaseAdmin = getSupabaseAdmin();
+    if (!supabaseAdmin) return;
+
+    try {
+      const { data, error } = await supabaseAdmin
+        .from('agentic_projects')
+        .select('id, state, updated_at')
+        .order('updated_at', { ascending: false })
+        .limit(100);
+
+      if (error || !Array.isArray(data) || data.length === 0) return;
+
+      const store = readDiskStore();
+      const byId = new Map<string, ProjectState>(store.projects.map((p) => [p.id, p]));
+      let changed = false;
+
+      for (const row of data) {
+        const remote = row?.state as ProjectState | undefined;
+        if (!remote?.id || !remote?.name) continue;
+        const local = byId.get(remote.id);
+        if (
+          !local ||
+          new Date(remote.updatedAt).getTime() > new Date(local.updatedAt).getTime()
+        ) {
+          byId.set(remote.id, remote);
+          changed = true;
+        }
+      }
+
+      if (changed) {
+        store.projects = Array.from(byId.values()).sort(
+          (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+        );
+        writeDiskStore(store);
+      }
+    } catch {
+      // Non-fatal fallback when table is absent or unreachable
+    }
+  },
+
   listProjects(): ProjectState[] {
     return readDiskStore().projects.sort(
       (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
@@ -680,6 +722,7 @@ export const studioStore = {
     if (next.length === store.projects.length) return false;
     store.projects = next;
     writeDiskStore(store);
+    void deleteProjectFromSupabase(id);
     return true;
   },
 
