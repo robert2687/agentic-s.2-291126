@@ -1,4 +1,4 @@
-import 'dotenv/config';
+import { config as loadEnv } from 'dotenv';
 import cors from 'cors';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import rateLimit from 'express-rate-limit';
@@ -24,6 +24,8 @@ import { githubRouter } from './server/github/routes.js';
 import { getProvider, initProviders, listProviderIds } from './server/llm/registry.js';
 import { bundleProjectFiles } from './server/previewBundler.js';
 import { hasSupabaseConfig, studioStore } from './server/store.js';
+
+loadEnv({ path: ['.env.development.local', '.env'] });
 
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
