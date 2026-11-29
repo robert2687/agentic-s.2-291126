@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
@@ -49,6 +49,10 @@ export function HomeView() {
   const [attachments, setAttachments] = useState<Attachment[]>([]);
 
   const attachmentBarRef = useRef<AttachmentBarHandle>(null);
+
+  useEffect(() => {
+    setModel(defaultModel);
+  }, [defaultModel]);
 
   const toggleStack = (chip: string) => {
     setSelectedStack((prev) => {

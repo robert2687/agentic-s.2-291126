@@ -55,7 +55,8 @@ let patchingLock = false;
 let patchCooldownUntil = 0;
 
 function mergeProviderModels(
-  providerMap: Record<string, string[]> | null | undefined
+  providerMap: Record<string, string[]> | null | undefined,
+  defaultModel?: string
 ): Array<{ id: string; label: string }> {
   const merged = new Map<string, string>();
   for (const m of AVAILABLE_MODELS) {
@@ -74,7 +75,29 @@ function mergeProviderModels(
       }
     }
   }
+  if (defaultModel && !merged.has(defaultModel)) {
+    merged.set(defaultModel, `Server default · ${defaultModel}`);
+  }
   return Array.from(merged.entries()).map(([id, label]) => ({ id, label }));
+}
+
+function getModelProvider(model: string): string {
+  const separator = model.indexOf(':');
+  return separator < 0 ? 'gemini' : model.slice(0, separator);
+}
+
+function resolveDefaultModel(
+  preferredModel: string,
+  providers: string[] | undefined,
+  availableModels: Array<{ id: string; label: string }>
+): string {
+  if (!providers?.length || providers.includes(getModelProvider(preferredModel))) {
+    return preferredModel;
+  }
+  return (
+    availableModels.find((model) => providers.includes(getModelProvider(model.id)))?.id ??
+    preferredModel
+  );
 }
 
 export interface StudioProblem {
@@ -341,12 +364,17 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
       saveToLocalStorage(LS_PROJECTS_KEY, normalized);
       saveToLocalStorage(LS_AGENTS_KEY, agents);
 
+      const preferredModel =
+        (typeof localStorage !== 'undefined' && localStorage.getItem(LS_MODEL_KEY)) ||
+        caps.defaultModel;
+      const availableModels = mergeProviderModels(providerModels, caps.defaultModel);
+
       set((s) => ({
         capabilities: caps,
-        availableModels: mergeProviderModels(providerModels),
+        availableModels,
         projects: normalized,
         agents,
-        defaultModel: s.defaultModel || caps.defaultModel,
+        defaultModel: resolveDefaultModel(preferredModel, caps.providers, availableModels),
         activeProjectId: s.activeProjectId ?? normalized[0]?.id ?? null,
       }));
     } catch {
