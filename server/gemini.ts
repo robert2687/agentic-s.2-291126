@@ -57,13 +57,18 @@ export const AGENT_MODEL_ENV: Record<AgentId, string> = {
  * from a provider that is not configured. Falls back NVIDIA-first, then Gemini.
  */
 export function getDefaultModel(): string {
+  ensureProvidersInitialized();
   const configuredGemini = process.env.GEMINI_MODEL?.trim();
-  // Explicit Gemini model only takes effect when the Gemini provider is configured
+  const configuredNvidia = getConfiguredEnv('NVIDIA_MODEL');
+
   if (configuredGemini && hasProvider('gemini')) return configuredGemini;
+  if (configuredNvidia) {
+    const spec = parseModelSpec(configuredNvidia);
+    if (hasProvider(spec.provider)) return configuredNvidia;
+  }
   if (hasProvider('nvidia')) return NVIDIA_DEFAULT_MODEL;
   if (hasProvider('gemini')) return configuredGemini || 'gemini-4-hydrogen';
-  // No provider configured: best-effort NVIDIA-first default
-  return configuredGemini || NVIDIA_DEFAULT_MODEL;
+  return configuredNvidia || configuredGemini || NVIDIA_DEFAULT_MODEL;
 }
 
 function getConfiguredEnv(name: string): string | undefined {
@@ -129,7 +134,14 @@ function resolveProviderSpec(rawModel?: string): {
     if (parsedSpec.provider === 'nvidia' && hasProvider('gemini')) {
       effectiveSpec = getDefaultModel();
     } else if (parsedSpec.provider === 'gemini' && hasProvider('nvidia')) {
-      effectiveSpec = 'nvidia:moonshotai/kimi-k3.1-pro';
+      effectiveSpec =
+        process.env.NVIDIA_MODEL?.trim()
+          ? parseModelSpec(process.env.NVIDIA_MODEL.trim()).provider === 'nvidia'
+            ? process.env.NVIDIA_MODEL.trim().includes(':')
+              ? process.env.NVIDIA_MODEL.trim()
+              : `nvidia:${process.env.NVIDIA_MODEL.trim()}`
+            : 'nvidia:moonshotai/kimi-k3.1-pro'
+          : 'nvidia:moonshotai/kimi-k3.1-pro';
     } else {
       throw new Error(
         `Provider "${parsedSpec.provider}" is not configured on the server. Set GEMINI_API_KEY or NVIDIA_API_KEY.`

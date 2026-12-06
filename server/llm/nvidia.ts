@@ -22,7 +22,31 @@ const getRequestTimeoutMs = () => {
 };
 
 /** Reasoning models may emit <think>...</think>; remove it so only the answer remains. */
-const stripThinking = (t: string) => t.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+const stripThinking = (t: string) =>
+  t
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/<analysis>[\s\S]*?<\/analysis>/gi, '')
+    .replace(/^\s*(?:Thinking|Analysis):[\s\S]*?\n(?:Answer|Final):\s*/i, '')
+    .trim();
+
+function isGenerativeChatModel(id: string): boolean {
+  const normalized = id.toLowerCase();
+  const excluded = [
+    'embed',
+    'embedding',
+    'rerank',
+    'clip',
+    'gliner',
+    'pii',
+    'video-detector',
+    'content-safety',
+    'safety',
+    'calibration',
+    'translate',
+    'synthetic-video',
+  ];
+  return !excluded.some((token) => normalized.includes(token));
+}
 
 export class NvidiaProvider implements LLMProvider {
   id = 'nvidia';
@@ -99,7 +123,7 @@ export class NvidiaProvider implements LLMProvider {
       });
 
       try {
-        const res = await fetch(`${BASE_URL}/chat/completions`, {
+        let res = await fetch(`${BASE_URL}/chat/completions`, {
           method: 'POST',
           signal: controller.signal,
           headers: {
@@ -108,6 +132,30 @@ export class NvidiaProvider implements LLMProvider {
           },
           body: JSON.stringify(payload),
         });
+
+        if (!res.ok && (res.status === 400 || res.status === 422)) {
+          const errorText = (await res.clone().text()).toLowerCase();
+          const compatiblePayload: Record<string, unknown> = { ...payload };
+          if (errorText.includes('response_format')) delete compatiblePayload.response_format;
+          if (errorText.includes('temperature')) delete compatiblePayload.temperature;
+          if (errorText.includes('top_p')) delete compatiblePayload.top_p;
+          if (errorText.includes('max_tokens') && !errorText.includes('max_completion_tokens')) {
+            delete compatiblePayload.max_tokens;
+            compatiblePayload.max_completion_tokens = payload.max_tokens;
+          }
+          if (JSON.stringify(compatiblePayload) !== JSON.stringify(payload)) {
+            res = await fetch(`${BASE_URL}/chat/completions`, {
+              method: 'POST',
+              signal: controller.signal,
+              headers: {
+                Authorization: `Bearer ${this.apiKey}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify(compatiblePayload),
+            });
+          }
+        }
+
         const headersReceived = Date.now();
         console.info('[nvidia] response headers received', {
           modelId: req.model,
@@ -183,7 +231,7 @@ export class NvidiaProvider implements LLMProvider {
       if (res.ok) {
         const data = (await res.json()) as { data?: Array<{ id: string }> };
         for (const m of data.data ?? []) {
-          if (m?.id) merged.add(m.id);
+          if (m?.id && isGenerativeChatModel(m.id)) merged.add(m.id);
         }
       }
     } catch {
