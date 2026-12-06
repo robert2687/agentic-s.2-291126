@@ -27,11 +27,11 @@ export const NVIDIA_DEFAULT_MODEL = 'nvidia:nvidia/nemotron-3-ultra-550b-a55b';
  * These match the target NVIDIA-first deployment.
  */
 export const NVIDIA_AGENT_DEFAULTS: Record<AgentId, string> = {
-  planner: 'nvidia:moonshotai/kimi-k3.1-pro',
-  designer: 'nvidia:mistralai/Mistral-Large-4',
-  architect: 'nvidia:moonshotai/kimi-k3.1-pro',
-  coder: 'nvidia:moonshotai/kimi-k3.1-pro',
-  patcher: 'nvidia:mistralai/Mistral-Large-4',
+  planner: 'nvidia:nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
+  designer: 'nvidia:nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
+  architect: 'nvidia:nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
+  coder: 'nvidia:nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
+  patcher: 'nvidia:nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
 };
 
 /** Gemini fallbacks per agent (used only when Gemini is configured and NVIDIA is not). */
@@ -140,8 +140,8 @@ function resolveProviderSpec(rawModel?: string): {
             ? process.env.NVIDIA_MODEL.trim().includes(':')
               ? process.env.NVIDIA_MODEL.trim()
               : `nvidia:${process.env.NVIDIA_MODEL.trim()}`
-            : 'nvidia:moonshotai/kimi-k3.1-pro'
-          : 'nvidia:moonshotai/kimi-k3.1-pro';
+            : 'nvidia:nvidia/nemotron-3-nano-omni-30b-a3b-reasoning'
+          : 'nvidia:nvidia/nemotron-3-nano-omni-30b-a3b-reasoning';
     } else {
       throw new Error(
         `Provider "${parsedSpec.provider}" is not configured on the server. Set GEMINI_API_KEY or NVIDIA_API_KEY.`

@@ -618,8 +618,21 @@ function readDiskStore(): StudioDiskStore {
     const defaultAgents = getDefaultAgentConfigs();
     const defaultPrompts = new Map(defaultAgents.map((agent) => [agent.id, agent.systemPrompt]));
     const migratedAgents = storedAgents?.map((agent) => {
-      if (agent.systemPrompt !== LEGACY_DEFAULT_PROMPTS[agent.id]) return agent;
-      return { ...agent, systemPrompt: defaultPrompts.get(agent.id) ?? agent.systemPrompt };
+      const legacyDefaultModels = new Set([
+        'nvidia:moonshotai/kimi-k3.1-pro',
+        'nvidia:mistralai/Mistral-Large-4',
+      ]);
+      const shouldMigrateDefault =
+        legacyDefaultModels.has(agent.model) &&
+        agent.systemPrompt === LEGACY_DEFAULT_PROMPTS[agent.id];
+      return {
+        ...agent,
+        model: shouldMigrateDefault ? getDefaultModelForAgent(agent.id) : agent.model,
+        systemPrompt:
+          agent.systemPrompt === LEGACY_DEFAULT_PROMPTS[agent.id]
+            ? defaultPrompts.get(agent.id) ?? agent.systemPrompt
+            : agent.systemPrompt,
+      };
     });
     return {
       projects: Array.isArray(parsed.projects) ? parsed.projects : createSeedProjects(),
