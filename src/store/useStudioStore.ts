@@ -26,13 +26,16 @@ const LS_PROJECTS_KEY = 'agentic-studio:projects';
 const LS_AGENTS_KEY = 'agentic-studio:agents';
 const LS_THEME_KEY = 'agentic-studio:theme';
 const LS_MODEL_KEY = 'agentic-studio:default-model';
-const DEFAULT_MODEL = 'nvidia:nvidia/nemotron-3.5-bolt-e4b';
-const PREVIOUS_DEFAULT_MODEL = 'nvidia:nvidia/nemotron-3-ultra-550b-a55b';
+const DEFAULT_MODEL = 'nvidia:stepfun-ai/step-5-preview';
+const PREVIOUS_DEFAULT_MODELS = new Set([
+  'nvidia:nvidia/nemotron-3-ultra-550b-a55b',
+  'nvidia:nvidia/nemotron-3.5-bolt-e4b',
+]);
 
 function getPreferredModel(): string {
   if (typeof localStorage === 'undefined') return DEFAULT_MODEL;
   const stored = localStorage.getItem(LS_MODEL_KEY);
-  if (!stored || stored === PREVIOUS_DEFAULT_MODEL) {
+  if (!stored || PREVIOUS_DEFAULT_MODELS.has(stored)) {
     localStorage.setItem(LS_MODEL_KEY, DEFAULT_MODEL);
     return DEFAULT_MODEL;
   }
@@ -49,8 +52,12 @@ export const AVAILABLE_MODELS = [
     label: 'NVIDIA Nemotron 3 Ultra 550B',
   },
   {
+    id: 'nvidia:stepfun-ai/step-5-preview',
+    label: 'NVIDIA NIM Step 5 Preview (Default)',
+  },
+  {
     id: 'nvidia:nvidia/nemotron-3.5-bolt-e4b',
-    label: 'NVIDIA Nemotron 3.5 Bolt E4B (Default)',
+    label: 'NVIDIA Nemotron 3.5 Bolt E4B (Fast)',
   },
   {
     id: 'nvidia:nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',

@@ -20,18 +20,18 @@ function ensureProvidersInitialized(): void {
 }
 
 /** NVIDIA-first default model used when no explicit model is configured. */
-export const NVIDIA_DEFAULT_MODEL = 'nvidia:nvidia/nemotron-3.5-bolt-e4b';
+export const NVIDIA_DEFAULT_MODEL = 'nvidia:stepfun-ai/step-5-preview';
 
 /**
  * Recommended NVIDIA NIM defaults per agent. Used when the Gemini provider is not configured.
  * These match the target NVIDIA-first deployment.
  */
 export const NVIDIA_AGENT_DEFAULTS: Record<AgentId, string> = {
-  planner: 'nvidia:nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
-  designer: 'nvidia:nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
-  architect: 'nvidia:nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
-  coder: 'nvidia:nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
-  patcher: 'nvidia:nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
+  planner: 'nvidia:stepfun-ai/step-5-preview',
+  designer: 'nvidia:stepfun-ai/step-5-preview',
+  architect: 'nvidia:stepfun-ai/step-5-preview',
+  coder: 'nvidia:stepfun-ai/step-5-preview',
+  patcher: 'nvidia:stepfun-ai/step-5-preview',
 };
 
 /** Gemini fallbacks per agent (used only when Gemini is configured and NVIDIA is not). */
