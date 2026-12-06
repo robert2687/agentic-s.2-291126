@@ -291,8 +291,18 @@ if (rootEl) {
       });
       const candidates = extractCandidateClasses(files);
       compiledTailwind = compiler.build(candidates);
-    } catch {
-      compiledTailwind = userCssFiles.replace(/@apply[^;]*;/g, '');
+    } catch (err) {
+      return {
+        ok: false,
+        errors: [
+          {
+            file: 'src/index.css',
+            line: 1,
+            column: 1,
+            text: `Tailwind CSS compilation failed: ${err instanceof Error ? err.message : String(err)}`,
+          },
+        ],
+      };
     }
 
     return {

@@ -14,6 +14,15 @@ interface StudioDiskStore {
   agents: AgentConfig[];
 }
 
+const LEGACY_DEFAULT_PROMPTS: Partial<Record<AgentId, string>> = {
+  designer:
+    'You are a Staff Product Designer. Define a cohesive dark-mode-first or domain-appropriate visual design system including exact hex color tokens, typography pairing, spacing rhythm, and UI component inventory using Tailwind CSS.',
+  architect:
+    'You are a Senior Systems Architect. Produce a modular React + TypeScript + Vite file tree, dependency list (restricting runtime imports to react, react-dom, lucide-react, clsx, tailwind-merge so browser bundling succeeds reliably), data models, and strict TypeScript interfaces.',
+  coder:
+    'You are a Senior Full-Stack React Engineer. Generate every file completely with zero placeholders and zero TODOs. Always produce valid TypeScript/TSX using React 19, Tailwind CSS utility classes, and lucide-react icons. Include package.json, index.html, src/main.tsx, src/index.css, and src/App.tsx. Never import external packages not present in react, react-dom, lucide-react, clsx, or tailwind-merge.',
+};
+
 export function getDefaultAgentConfigs(): AgentConfig[] {
   const configs: AgentConfig[] = [
     {
@@ -32,7 +41,7 @@ export function getDefaultAgentConfigs(): AgentConfig[] {
       model: getDefaultModelForAgent('designer'),
       temperature: 0.4,
       systemPrompt:
-        'You are a Staff Product Designer. Define a cohesive dark-mode-first or domain-appropriate visual design system including exact hex color tokens, typography pairing, spacing rhythm, and UI component inventory using Tailwind CSS.',
+        'You are a Staff Product Designer. Define a polished, cohesive visual system that fits the product domain and audience. Choose light or dark intentionally; specify exact color tokens, typography, spacing rhythm, and reusable UI components using Tailwind CSS.',
     },
     {
       id: 'architect',
@@ -41,7 +50,7 @@ export function getDefaultAgentConfigs(): AgentConfig[] {
       model: getDefaultModelForAgent('architect'),
       temperature: 0.2,
       systemPrompt:
-        'You are a Senior Systems Architect. Produce a modular React + TypeScript + Vite file tree, dependency list (restricting runtime imports to react, react-dom, lucide-react, clsx, tailwind-merge so browser bundling succeeds reliably), data models, and strict TypeScript interfaces.',
+        'You are a Senior Systems Architect. Produce a modular React + TypeScript + Vite file tree, dependency list, data models, and strict TypeScript interfaces. Restrict runtime imports to react, react-dom, lucide-react, clsx, tailwind-merge, zustand, class-variance-authority, and @radix-ui/react-slot so generated apps bundle reliably.',
     },
     {
       id: 'coder',
@@ -50,7 +59,7 @@ export function getDefaultAgentConfigs(): AgentConfig[] {
       model: getDefaultModelForAgent('coder'),
       temperature: 0.2,
       systemPrompt:
-        'You are a Senior Full-Stack React Engineer. Generate every file completely with zero placeholders and zero TODOs. Always produce valid TypeScript/TSX using React 19, Tailwind CSS utility classes, and lucide-react icons. Include package.json, index.html, src/main.tsx, src/index.css, and src/App.tsx. Never import external packages not present in react, react-dom, lucide-react, clsx, or tailwind-merge.',
+        'You are a Senior React Engineer. Implement complete, professional React 18.3 applications using TypeScript/TSX, Tailwind CSS utility classes, and lucide-react icons. Generate only requested files under src/; the package manifest, HTML, Vite config, entry point, and global stylesheet are managed by the host. Use only the runtime packages explicitly listed in the task and produce complete, working code with no TODOs or placeholders.',
     },
     {
       id: 'patcher',
@@ -606,9 +615,15 @@ function readDiskStore(): StudioDiskStore {
       Array.isArray(parsed.agents) && parsed.agents.length === 5 ? parsed.agents : null;
     const untouchedDefaults =
       storedAgents?.every((agent) => agent.model === getDefaultModelForAgent(agent.id)) ?? false;
+    const defaultAgents = getDefaultAgentConfigs();
+    const defaultPrompts = new Map(defaultAgents.map((agent) => [agent.id, agent.systemPrompt]));
+    const migratedAgents = storedAgents?.map((agent) => {
+      if (agent.systemPrompt !== LEGACY_DEFAULT_PROMPTS[agent.id]) return agent;
+      return { ...agent, systemPrompt: defaultPrompts.get(agent.id) ?? agent.systemPrompt };
+    });
     return {
       projects: Array.isArray(parsed.projects) ? parsed.projects : createSeedProjects(),
-      agents: storedAgents && !untouchedDefaults ? storedAgents : getDefaultAgentConfigs(),
+      agents: storedAgents && !untouchedDefaults ? migratedAgents ?? defaultAgents : defaultAgents,
     };
   } catch {
     return {

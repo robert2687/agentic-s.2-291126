@@ -41,7 +41,7 @@ export function AgentsView() {
             Agents
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400">
-            Configure system instructions, Gemini model routing, and sampling temperature per
+            Configure system instructions, model routing, and sampling temperature per
             pipeline node.
           </p>
         </div>

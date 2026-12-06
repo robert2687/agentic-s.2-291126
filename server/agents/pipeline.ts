@@ -52,6 +52,15 @@ function makeEvent(
   };
 }
 
+function isStructuredOutputFailure(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  return (
+    err.name === 'ZodError' ||
+    err.name === 'SyntaxError' ||
+    err.message === 'Model did not return JSON'
+  );
+}
+
 function getAgentConfig(
   agentId: AgentId,
   overrides?: Record<string, { systemPrompt?: string; model?: string; temperature?: number }>,
@@ -284,7 +293,7 @@ function createGraphNodes(
         onRepair: (repairs) => {
           designerRepairs = repairs;
         },
-        prompt: `PRD:\n${JSON.stringify(state.prd, null, 2)}\nStack: ${state.stack.join(', ')}\nDesign a cohesive, high-contrast dark-slate UI design system${
+        prompt: `PRD:\n${JSON.stringify(state.prd, null, 2)}\nStack: ${state.stack.join(', ')}\nDesign a cohesive, polished visual system that fits the product domain, target audience, and reference imagery. Choose a light or dark palette intentionally rather than defaulting to a generic dark dashboard.${
           state.attachments?.some((a) => a.kind === 'image')
             ? ' matching the visual style and layout of any attached reference images'
             : ''
@@ -303,9 +312,12 @@ function createGraphNodes(
       const msg = err instanceof Error ? err.message : String(err);
       const errEv = makeEvent('designer', 'error', `Visual Designer failed: ${msg}`);
       emit(errEv);
+      if (!isStructuredOutputFailure(err)) {
+        throw err;
+      }
       // Last-resort fallback: never let a partially-valid Visual Designer response stop the whole
-      // pipeline. Architect, Coder and Patcher all read state.designSystem, so a fully-populated
-      // fallback lets them continue normally.
+      // pipeline after repeated malformed model output. Provider, authentication, and abort
+      // failures remain fatal and are surfaced to the caller.
       console.warn('[designer] Repeated validation failures; continuing with fallback design-system defaults.', {
         reason: msg,
       });
@@ -419,7 +431,9 @@ STRICT RULES:
 1. Must output src/App.tsx exporting default function App() cleanly (plus modular components under src/components/* if needed).
 2. src/main.tsx, src/index.css, index.html, vite.config.ts, and package.json are managed automatically; do NOT output them.
 3. Every file must be 100% complete with realistic domain data, working state, interactive controls, filters, forms/actions, and zero TODOs or placeholders.
-4. Build crisp inline SVG charts or Tailwind UI directly—never import chart libraries.`;
+4. Build a product-specific, polished interface with clear hierarchy, consistent spacing, responsive mobile/tablet/desktop layouts, accessible labels and keyboard focus, and meaningful empty/loading/error states where relevant.
+5. Match the design system and product domain; do not default to a generic dark dashboard when a different visual direction fits better.
+6. Build crisp inline SVG charts or Tailwind UI directly—never import chart libraries.`;
 
     try {
       let parsedMap: Record<string, string> = {};
