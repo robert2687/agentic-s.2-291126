@@ -26,7 +26,18 @@ const LS_PROJECTS_KEY = 'agentic-studio:projects';
 const LS_AGENTS_KEY = 'agentic-studio:agents';
 const LS_THEME_KEY = 'agentic-studio:theme';
 const LS_MODEL_KEY = 'agentic-studio:default-model';
-const DEFAULT_MODEL = 'nvidia:nvidia/nemotron-3-ultra-550b-a55b';
+const DEFAULT_MODEL = 'nvidia:nvidia/nemotron-3.5-bolt-e4b';
+const PREVIOUS_DEFAULT_MODEL = 'nvidia:nvidia/nemotron-3-ultra-550b-a55b';
+
+function getPreferredModel(): string {
+  if (typeof localStorage === 'undefined') return DEFAULT_MODEL;
+  const stored = localStorage.getItem(LS_MODEL_KEY);
+  if (!stored || stored === PREVIOUS_DEFAULT_MODEL) {
+    localStorage.setItem(LS_MODEL_KEY, DEFAULT_MODEL);
+    return DEFAULT_MODEL;
+  }
+  return stored;
+}
 
 export const AVAILABLE_MODELS = [
   { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen' },
@@ -35,7 +46,11 @@ export const AVAILABLE_MODELS = [
   { id: 'gemini-3.1-pro-preview', label: 'Gemini 3.1 Pro Preview' },
   {
     id: 'nvidia:nvidia/nemotron-3-ultra-550b-a55b',
-    label: 'NVIDIA Nemotron 3 Ultra 550B (Default)',
+    label: 'NVIDIA Nemotron 3 Ultra 550B',
+  },
+  {
+    id: 'nvidia:nvidia/nemotron-3.5-bolt-e4b',
+    label: 'NVIDIA Nemotron 3.5 Bolt E4B (Default)',
   },
   {
     id: 'nvidia:nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
@@ -255,9 +270,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
   theme: (typeof localStorage !== 'undefined' && localStorage.getItem(LS_THEME_KEY) === 'light'
     ? 'light'
     : 'dark') as 'dark' | 'light',
-  defaultModel:
-    (typeof localStorage !== 'undefined' && localStorage.getItem(LS_MODEL_KEY)) ||
-    DEFAULT_MODEL,
+  defaultModel: getPreferredModel(),
   availableModels: AVAILABLE_MODELS,
   capabilities: null,
 
@@ -379,9 +392,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
       saveToLocalStorage(LS_PROJECTS_KEY, normalized);
       saveToLocalStorage(LS_AGENTS_KEY, agents);
 
-      const preferredModel =
-        (typeof localStorage !== 'undefined' && localStorage.getItem(LS_MODEL_KEY)) ||
-        DEFAULT_MODEL;
+      const preferredModel = getPreferredModel();
       const availableModels = mergeProviderModels(
         providerModels,
         caps.defaultModel,

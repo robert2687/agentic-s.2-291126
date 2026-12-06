@@ -228,6 +228,30 @@ export function repairArchitecture(raw: unknown): { value: unknown; repairs: str
   const repairs: string[] = [];
   const src =
     raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  const asRecord = (value: unknown): Record<string, unknown> | undefined =>
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : undefined;
+  const toStringList = (value: unknown): string[] => {
+    if (typeof value === 'string' && value.trim()) return [value.trim()];
+    if (Array.isArray(value)) {
+      return value.flatMap((item) => {
+        if (typeof item === 'string' && item.trim()) return [item.trim()];
+        const field = asRecord(item);
+        const name = field?.name ?? field?.field ?? field?.key ?? field?.property ?? field?.column;
+        if (typeof name !== 'string' || !name.trim()) return [];
+        const type = field?.type;
+        return [typeof type === 'string' && type.trim() ? `${name.trim()}: ${type.trim()}` : name.trim()];
+      });
+    }
+    const record = asRecord(value);
+    if (record) {
+      return Object.entries(record).map(([name, type]) =>
+        typeof type === 'string' && type.trim() ? `${name}: ${type.trim()}` : name
+      );
+    }
+    return [];
+  };
 
   const fileTree: string[] = [];
   if (Array.isArray(src.fileTree)) {
@@ -301,9 +325,64 @@ export function repairArchitecture(raw: unknown): { value: unknown; repairs: str
     repairs.push('dependencies');
   }
 
+  const dataModels: Array<{ name: string; fields: string[] }> = [];
+  const rawModels = Array.isArray(src.dataModels)
+    ? src.dataModels
+    : asRecord(src.dataModels)
+      ? Object.entries(asRecord(src.dataModels)!).map(([name, fields]) => ({ name, fields }))
+      : [];
+  for (const [index, rawModel] of rawModels.entries()) {
+    const model = asRecord(rawModel);
+    if (!model) {
+      repairs.push('dataModels');
+      continue;
+    }
+    const aliases = ['name', 'modelName', 'entity', 'entityName', 'model', 'type', 'table'];
+    let nameValue = aliases.map((key) => model[key]).find((value) => typeof value === 'string');
+    let fieldsValue =
+      model.fields ?? model.properties ?? model.attributes ?? model.columns ?? model.schema;
+    if (fieldsValue === undefined) {
+      const entries = Object.entries(model).filter(([key]) => !aliases.includes(key));
+      if (entries.length === 1) {
+        nameValue ??= entries[0][0];
+        fieldsValue = entries[0][1];
+      } else if (entries.length > 0) {
+        fieldsValue = Object.fromEntries(entries);
+      }
+    }
+    const fields = toStringList(fieldsValue);
+    dataModels.push({
+      name:
+        typeof nameValue === 'string' && nameValue.trim()
+          ? nameValue.trim()
+          : `Model ${index + 1}`,
+      fields,
+    });
+    if (
+      typeof model.name !== 'string' ||
+      !Array.isArray(model.fields) ||
+      model.fields.some((field) => typeof field !== 'string')
+    ) {
+      repairs.push('dataModels');
+    }
+  }
+  if (!Array.isArray(src.dataModels)) repairs.push('dataModels');
+
+  const rawInterfaces = src.interfaces;
+  const interfaces = toStringList(rawInterfaces);
+  let interfacesNeedRepair = !Array.isArray(rawInterfaces);
+  if (Array.isArray(rawInterfaces)) {
+    interfacesNeedRepair =
+      interfaces.length !== rawInterfaces.length ||
+      interfaces.some((item, index) => item !== rawInterfaces[index]);
+  }
+  if (interfacesNeedRepair) {
+    repairs.push('interfaces');
+  }
+
   return {
-    value: { ...src, fileTree, dependencies },
-    repairs,
+    value: { ...src, fileTree, dependencies, dataModels, interfaces },
+    repairs: [...new Set(repairs)],
   };
 }
 

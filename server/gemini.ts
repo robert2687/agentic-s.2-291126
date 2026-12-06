@@ -20,7 +20,7 @@ function ensureProvidersInitialized(): void {
 }
 
 /** NVIDIA-first default model used when no explicit model is configured. */
-export const NVIDIA_DEFAULT_MODEL = 'nvidia:nvidia/nemotron-3-ultra-550b-a55b';
+export const NVIDIA_DEFAULT_MODEL = 'nvidia:nvidia/nemotron-3.5-bolt-e4b';
 
 /**
  * Recommended NVIDIA NIM defaults per agent. Used when the Gemini provider is not configured.
