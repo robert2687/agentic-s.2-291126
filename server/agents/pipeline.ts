@@ -6,6 +6,7 @@ import {
   GeneratedFilesOutputSchema,
   PatchOutputSchema,
   PrdArtifactSchema,
+  repairArchitecture,
   repairDesignSystem,
 } from '../../shared/schemas.js';
 import type {
@@ -347,6 +348,7 @@ function createGraphNodes(
         temperature: cfg.temperature,
         signal,
         zodSchema: ArchitectureArtifactSchema,
+        repair: (raw) => repairArchitecture(raw),
         responseSchema: {
           type: Type.OBJECT,
           properties: {

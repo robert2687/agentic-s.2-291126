@@ -224,6 +224,89 @@ export const ArchitectureArtifactSchema = z.object({
   interfaces: z.array(z.string()),
 });
 
+export function repairArchitecture(raw: unknown): { value: unknown; repairs: string[] } {
+  const repairs: string[] = [];
+  const src =
+    raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+
+  const fileTree: string[] = [];
+  if (Array.isArray(src.fileTree)) {
+    for (const entry of src.fileTree) {
+      if (typeof entry === 'string' && entry.trim()) {
+        fileTree.push(entry.trim());
+      } else if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+        const path = (entry as Record<string, unknown>).path;
+        if (typeof path === 'string' && path.trim()) fileTree.push(path.trim());
+      }
+    }
+    if (fileTree.length !== src.fileTree.length) repairs.push('fileTree');
+  } else if (src.fileTree && typeof src.fileTree === 'object') {
+    const collectPaths = (value: unknown, prefix = ''): void => {
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          if (typeof item === 'string' && item.trim()) {
+            fileTree.push(prefix ? `${prefix}/${item.trim()}` : item.trim());
+          } else if (item && typeof item === 'object') {
+            collectPaths(item, prefix);
+          }
+        }
+        return;
+      }
+      if (!value || typeof value !== 'object') return;
+      for (const [key, child] of Object.entries(value)) {
+        const path = prefix ? `${prefix}/${key}` : key;
+        if (child && typeof child === 'object') {
+          if (!Array.isArray(child) && Object.keys(child).length === 0) {
+            fileTree.push(path);
+          } else {
+            collectPaths(child, path);
+          }
+        } else {
+          fileTree.push(path);
+        }
+      }
+    };
+    collectPaths(src.fileTree);
+    repairs.push('fileTree');
+  } else {
+    fileTree.push('package.json', 'index.html', 'src/main.tsx', 'src/index.css', 'src/App.tsx');
+    repairs.push('fileTree');
+  }
+
+  const dependencies: Record<string, string> = {};
+  if (Array.isArray(src.dependencies)) {
+    for (const entry of src.dependencies) {
+      if (typeof entry === 'string' && entry.trim()) {
+        dependencies[entry.trim()] = '*';
+      } else if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+        const dependency = entry as Record<string, unknown>;
+        const name = dependency.name ?? dependency.package ?? dependency.packageName;
+        const version = dependency.version ?? dependency.spec ?? '*';
+        if (typeof name === 'string' && name.trim()) {
+          dependencies[name.trim()] = typeof version === 'string' ? version : '*';
+        } else {
+          for (const [key, value] of Object.entries(dependency)) {
+            if (typeof value === 'string') dependencies[key] = value;
+          }
+        }
+      }
+    }
+    repairs.push('dependencies');
+  } else if (src.dependencies && typeof src.dependencies === 'object') {
+    for (const [name, version] of Object.entries(src.dependencies)) {
+      if (typeof version === 'string') dependencies[name] = version;
+      else repairs.push('dependencies');
+    }
+  } else {
+    repairs.push('dependencies');
+  }
+
+  return {
+    value: { ...src, fileTree, dependencies },
+    repairs,
+  };
+}
+
 export const GeneratedFilesOutputSchema = z.object({
   files: z.array(ProjectFileSchema).min(1),
 });
