@@ -105,7 +105,7 @@ export const DesignSystemArtifactSchema = z.object({
 export type DesignSystemArtifact = z.infer<typeof DesignSystemArtifactSchema>;
 
 /**
- * Sensible dark-theme defaults used to auto-repair structured responses (e.g. from NVIDIA NIM models)
+ * Neutral light defaults used to auto-repair structured responses (e.g. from NVIDIA NIM models)
  * that omit design tokens even when a responseSchema is provided.
  *
  * Strict Zod validation is preserved: these defaults are injected *before* validation, so the
@@ -120,11 +120,11 @@ export const DEFAULT_TYPOGRAPHY: DesignSystemArtifact['typography'] = {
 export const DEFAULT_SPACING_SCALE = '4px base grid, 16px card padding, 24px section rhythm';
 
 export const DEFAULT_PALETTE: DesignSystemArtifact['palette'] = {
-  background: '#0f172a', // dark slate background
-  surface: '#1e293b', // slightly lighter surface (high contrast on background)
-  primary: '#38bdf8', // sky-400 primary
-  accent: '#818cf8', // indigo-400 secondary accent
-  text: '#f8fafc', // slate-50 body text (high contrast on dark surfaces)
+  background: '#f8fafc',
+  surface: '#ffffff',
+  primary: '#2563eb',
+  accent: '#0f766e',
+  text: '#0f172a',
 };
 
 export const DEFAULT_COMPONENTS: DesignSystemArtifact['components'] = [
@@ -147,7 +147,7 @@ export function repairDesignSystem(raw: unknown): { value: DesignSystemArtifact;
   const src =
     raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
 
-  // Palette: fill any missing/invalid field with a high-contrast dark-theme default.
+  // Palette: use a neutral light fallback when the designer omits or corrupts a token.
   const srcPalette =
     src.palette && typeof src.palette === 'object' && !Array.isArray(src.palette)
       ? (src.palette as Record<string, unknown>)

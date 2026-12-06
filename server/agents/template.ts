@@ -53,7 +53,7 @@ function escapeHtmlTitle(title: string): string {
 }
 
 /**
- * Fixed, known-good Vite 5 + React 18 + Tailwind v3 (pure JS) template.
+ * Fixed, known-good Vite 5 + React 18 + Tailwind v3 (pure JS) template with a neutral light base.
  * Runs reliably in WebContainer (without native Oxide binaries) and in the instant esbuild bundler.
  */
 export function baseTemplate(options?: {
@@ -189,13 +189,13 @@ export default defineConfig({
       path: 'index.html',
       language: 'html',
       content: `<!doctype html>
-<html lang="en" class="dark">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>${safeTitle}</title>
   </head>
-  <body class="bg-slate-950 text-slate-100 antialiased">
+  <body class="bg-slate-50 text-slate-900 antialiased">
     <div id="root"></div>
     <script type="module" src="/src/main.${ext}"></script>
   </body>
@@ -209,7 +209,27 @@ export default defineConfig({
 @tailwind components;
 @tailwind utilities;
 
-:root,
+:root {
+  --background: 0 0% 100%;
+  --foreground: 222.2 47.4% 11.2%;
+  --card: 0 0% 100%;
+  --card-foreground: 222.2 47.4% 11.2%;
+  --primary: 221.2 83.2% 53.3%;
+  --primary-foreground: 210 40% 98%;
+  --secondary: 210 40% 96.1%;
+  --secondary-foreground: 222.2 47.4% 11.2%;
+  --muted: 210 40% 96.1%;
+  --muted-foreground: 215.4 16.3% 46.9%;
+  --accent: 210 40% 96.1%;
+  --accent-foreground: 222.2 47.4% 11.2%;
+  --destructive: 0 84.2% 60.2%;
+  --destructive-foreground: 210 40% 98%;
+  --border: 214.3 31.8% 91.4%;
+  --input: 214.3 31.8% 91.4%;
+  --ring: 221.2 83.2% 53.3%;
+  --radius: 0.5rem;
+}
+
 .dark {
   --background: 222.2 84% 4.9%;
   --foreground: 210 40% 98%;
@@ -232,7 +252,7 @@ export default defineConfig({
 }
 
 body {
-  @apply bg-slate-950 text-slate-100;
+  @apply bg-slate-50 text-slate-900;
 }
 `,
     },

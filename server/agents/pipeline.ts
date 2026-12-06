@@ -294,7 +294,7 @@ function createGraphNodes(
         onRepair: (repairs) => {
           designerRepairs = repairs;
         },
-        prompt: `PRD:\n${JSON.stringify(state.prd, null, 2)}\nStack: ${state.stack.join(', ')}\nDesign a cohesive, polished visual system that fits the product domain, target audience, and reference imagery. Choose a light or dark palette intentionally rather than defaulting to a generic dark dashboard.${
+        prompt: `PRD:\n${JSON.stringify(state.prd, null, 2)}\nStack: ${state.stack.join(', ')}\nDesign a distinctive, production-grade visual system for this product and its real use scene. Choose light or dark intentionally; define accessible, high-contrast color tokens, a coherent type hierarchy, a consistent spacing rhythm, and reusable components that serve the actual user flows. Avoid a generic dark-dashboard look unless the product context calls for it.${
           state.attachments?.some((a) => a.kind === 'image')
             ? ' matching the visual style and layout of any attached reference images'
             : ''
@@ -433,9 +433,10 @@ STRICT RULES:
 1. Must output src/App.tsx exporting default function App() cleanly (plus modular components under src/components/* if needed).
 2. src/main.tsx, src/index.css, index.html, vite.config.ts, and package.json are managed automatically; do NOT output them.
 3. Every file must be 100% complete with realistic domain data, working state, interactive controls, filters, forms/actions, and zero TODOs or placeholders.
-4. Build a product-specific, polished interface with clear hierarchy, consistent spacing, responsive mobile/tablet/desktop layouts, accessible labels and keyboard focus, and meaningful empty/loading/error states where relevant.
-5. Match the design system and product domain; do not default to a generic dark dashboard when a different visual direction fits better.
-6. Build crisp inline SVG charts or Tailwind UI directly—never import chart libraries.`;
+4. Build a production-quality, product-specific interface with a clear information hierarchy, deliberate spacing, responsive layouts, accessible labels and keyboard focus, and meaningful empty/loading/error states.
+5. Treat the Design System as the visual contract: apply its palette, typography, and spacing consistently. Make the primary task and action immediately clear; use density and navigation appropriate to the product rather than adding an app shell by default. If choosing dark, scope the \`dark\` class to the app root; the host theme starts light.
+6. Give the product a distinct, cohesive composition. Avoid generic dashboard scaffolds, repeated same-size card grids, oversized KPI tiles, nested cards, decorative gradients/glows, and a dark theme unless the brief earns them. Use realistic, internally consistent data and a restrained accent color.
+7. Build crisp inline SVG charts or Tailwind UI directly—never import chart libraries.`;
 
     try {
       let parsedMap: Record<string, string> = {};
