@@ -8,6 +8,9 @@ import type { BundleResponse, ProjectFile } from '../shared/types.js';
 const require = createRequire(import.meta.url);
 const workspaceRoot = process.cwd();
 const nodeModulesDir = path.join(workspaceRoot, 'node_modules');
+const VIRTUAL_SOURCE_EXTENSIONS = ['.tsx', '.ts', '.jsx', '.js', '.css', '.json'];
+const RELATIVE_IMPORT_PATTERN =
+  /(\b(?:from\s*|import\s*(?:\(\s*)?|require\s*\(\s*)["'])(\.{1,2}\/[^"']+)(["'])/g;
 
 function normalizeProjectPath(p: string): string {
   const clean = p.replace(/\\/g, '/').replace(/^\.\//, '');
@@ -30,10 +33,12 @@ function resolveVirtualImport(
     `${joined}.jsx`,
     `${joined}.js`,
     `${joined}.css`,
+    `${joined}.json`,
     `${joined}/index.tsx`,
     `${joined}/index.ts`,
     `${joined}/index.jsx`,
     `${joined}/index.js`,
+    `${joined}/index.json`,
   ];
 
   for (const candidate of candidates) {
@@ -42,6 +47,77 @@ function resolveVirtualImport(
     }
   }
   return null;
+}
+
+function getVirtualModuleName(filePath: string): string | null {
+  const extension = path.posix.extname(filePath).toLowerCase();
+  if (!VIRTUAL_SOURCE_EXTENSIONS.includes(extension)) return null;
+  const withoutExtension = filePath.slice(0, -extension.length);
+  const basename = path.posix.basename(withoutExtension);
+  return basename === 'index' ? path.posix.basename(path.posix.dirname(withoutExtension)) : basename;
+}
+
+function findUniqueVirtualImport(
+  importerPath: string,
+  importPath: string,
+  fileMap: Map<string, ProjectFile>
+): string | null {
+  const requestedBasename = path.posix.basename(importPath);
+  const requestedExtension = path.posix.extname(requestedBasename).toLowerCase();
+  if (requestedExtension && !VIRTUAL_SOURCE_EXTENSIONS.includes(requestedExtension)) return null;
+  const requestedName =
+    requestedBasename === 'index' || /^index\.(tsx?|jsx?|css|json)$/.test(requestedBasename)
+      ? path.posix.basename(path.posix.dirname(importPath))
+      : requestedExtension
+        ? requestedBasename.slice(0, -requestedExtension.length)
+        : requestedBasename;
+  if (!requestedName) return null;
+  const candidates = Array.from(fileMap.keys()).filter(
+    (filePath) => getVirtualModuleName(filePath) === requestedName
+  );
+  if (candidates.length !== 1) return null;
+
+  const targetPath = candidates[0];
+  const targetExtension = path.posix.extname(targetPath);
+  const targetBase = targetPath.slice(0, -targetExtension.length);
+  const importHasExtension = Boolean(path.posix.extname(importPath));
+  const targetIsIndex = path.posix.basename(targetBase) === 'index';
+  const importTarget = importHasExtension
+    ? targetPath
+    : targetIsIndex
+      ? path.posix.dirname(targetBase)
+      : targetBase;
+  const relativePath = path.posix.relative(path.posix.dirname(importerPath), importTarget);
+  return relativePath.startsWith('.') ? relativePath : `./${relativePath}`;
+}
+
+export function repairRelativeImports(files: ProjectFile[]): {
+  files: ProjectFile[];
+  repairedCount: number;
+  changedPaths: string[];
+} {
+  const fileMap = new Map(files.map((file) => [normalizeProjectPath(file.path), file] as const));
+  const changedPaths = new Set<string>();
+  let repairedCount = 0;
+
+  const repairedFiles = files.map((file) => {
+    if (!/\.(tsx?|jsx?)$/.test(file.path)) return file;
+    const importerPath = normalizeProjectPath(file.path);
+    const content = file.content.replace(
+      RELATIVE_IMPORT_PATTERN,
+      (match, prefix: string, importPath: string, quote: string) => {
+        if (resolveVirtualImport(importerPath, importPath, fileMap)) return match;
+        const repairedPath = findUniqueVirtualImport(importerPath, importPath, fileMap);
+        if (!repairedPath) return match;
+        repairedCount += 1;
+        changedPaths.add(file.path);
+        return `${prefix}${repairedPath}${quote}`;
+      }
+    );
+    return content === file.content ? file : { ...file, content };
+  });
+
+  return { files: repairedFiles, repairedCount, changedPaths: Array.from(changedPaths) };
 }
 
 function findEntryFile(fileMap: Map<string, ProjectFile>): string | null {

@@ -29,7 +29,7 @@ import {
   getDefaultModelForAgent,
   Type,
 } from '../gemini.js';
-import { bundleProjectFiles } from '../previewBundler.js';
+import { bundleProjectFiles, repairRelativeImports } from '../previewBundler.js';
 import { studioStore } from '../store.js';
 import { isSafePath, parseFiles } from './parse.js';
 import { SHADCN_FILES } from './shadcn.js';
@@ -436,7 +436,8 @@ STRICT RULES:
 4. Build a production-quality, product-specific interface with a clear information hierarchy, deliberate spacing, responsive layouts, accessible labels and keyboard focus, and meaningful empty/loading/error states.
 5. Treat the Design System as the visual contract: apply its palette, typography, and spacing consistently. Make the primary task and action immediately clear; use density and navigation appropriate to the product rather than adding an app shell by default. If choosing dark, scope the \`dark\` class to the app root; the host theme starts light.
 6. Give the product a distinct, cohesive composition. Avoid generic dashboard scaffolds, repeated same-size card grids, oversized KPI tiles, nested cards, decorative gradients/glows, and a dark theme unless the brief earns them. Use realistic, internally consistent data and a restrained accent color.
-7. Build crisp inline SVG charts or Tailwind UI directly—never import chart libraries.`;
+7. Calculate every relative import from the importing file's directory, match file-name casing exactly, and ensure the target exists in the Architecture file tree. For example, \`src/components/layout/AppLayout.tsx\` reaches \`src/store/useAppStore.ts\` with \`../../store/useAppStore\`.
+8. Build crisp inline SVG charts or Tailwind UI directly—never import chart libraries.`;
 
     try {
       let parsedMap: Record<string, string> = {};
@@ -519,14 +520,42 @@ STRICT RULES:
   };
 
   const validateBuildNode = async (state: PipelineState): Promise<Partial<PipelineState>> => {
-    const bundle = await bundleProjectFiles(state.files);
+    const importRepair = repairRelativeImports(state.files);
+    let logs = state.logs;
+    if (importRepair.repairedCount > 0) {
+      const event = makeEvent(
+        'coder',
+        'done',
+        `Corrected ${importRepair.repairedCount} relative import path(s) to match existing project files.`,
+        importRepair.changedPaths
+      );
+      emit(event);
+      logs = [...logs, event];
+    }
+
+    const bundle = await bundleProjectFiles(importRepair.files);
     if (bundle.ok) {
-      return { buildErrors: [], escalated: false };
+      return { files: importRepair.files, logs, buildErrors: [], escalated: false };
     }
     const formattedErrors = (bundle.errors ?? []).map(
       (e) => `${e.file}:${e.line}:${e.column} - ${e.text}`
     );
-    return { buildErrors: formattedErrors };
+    const repeatedErrors =
+      state.retryCount > 0 &&
+      state.buildErrors.length === formattedErrors.length &&
+      state.buildErrors.every((error, index) => error === formattedErrors[index]);
+    let escalated = state.escalated;
+    if (repeatedErrors && !escalated) {
+      escalated = true;
+      const event = makeEvent(
+        'patcher',
+        'error',
+        'Stopping retries because the build errors did not change after a patch attempt.'
+      );
+      emit(event);
+      logs = [...logs, event];
+    }
+    return { files: importRepair.files, logs, buildErrors: formattedErrors, escalated };
   };
 
   const patcherNode = async (state: PipelineState): Promise<Partial<PipelineState>> => {
@@ -723,6 +752,7 @@ export async function runGenerationPipeline(params: {
     .addEdge('coder', 'validateBuild')
     .addConditionalEdges('validateBuild', (state) => {
       if (state.buildErrors.length === 0) return END;
+      if (state.escalated) return END;
       if (state.retryCount < 3) return 'patcher';
       return END;
     })
@@ -746,14 +776,15 @@ export async function runGenerationPipeline(params: {
     lastPatchResult: undefined,
   });
 
-  const escalated = finalState.buildErrors.length > 0 && finalState.retryCount >= 3;
+  const escalated =
+    finalState.buildErrors.length > 0 && (finalState.escalated || finalState.retryCount >= 3);
   if (escalated) {
+    const reason =
+      finalState.retryCount >= 3
+        ? `Escalated to user after 3 Patcher retries: ${finalState.buildErrors[0]}`
+        : `Escalated to user after the Patcher made no progress: ${finalState.buildErrors[0]}`;
     params.onEvent(
-      makeEvent(
-        'patcher',
-        'error',
-        `Escalated to user after 3 Patcher retries: ${finalState.buildErrors[0]}`
-      )
+      makeEvent('patcher', 'error', reason)
     );
   }
 
@@ -998,6 +1029,7 @@ export async function runPatcherPipeline(params: {
     .addEdge('patcher', 'validateBuild')
     .addConditionalEdges('validateBuild', (state) => {
       if (state.buildErrors.length === 0) return END;
+      if (state.escalated) return END;
       if (state.retryCount < 3) return 'patcher';
       return END;
     })
@@ -1023,13 +1055,14 @@ export async function runPatcherPipeline(params: {
     lastPatchResult: undefined,
   });
 
-  const escalated = finalState.buildErrors.length > 0 && finalState.retryCount >= 3;
+  const escalated =
+    finalState.buildErrors.length > 0 && (finalState.escalated || finalState.retryCount >= 3);
   if (escalated) {
-    const escEv = makeEvent(
-      'patcher',
-      'error',
-      `Max Patcher retries (3/3) reached. Escalating remaining error to user: ${finalState.buildErrors[0]}`
-    );
+    const reason =
+      finalState.retryCount >= 3
+        ? `Max Patcher retries (3/3) reached. Escalating remaining error to user: ${finalState.buildErrors[0]}`
+        : `Patcher made no progress. Escalating remaining error to user: ${finalState.buildErrors[0]}`;
+    const escEv = makeEvent('patcher', 'error', reason);
     params.onEvent(escEv);
     finalState.logs.push(escEv);
   }
