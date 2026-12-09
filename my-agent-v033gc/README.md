@@ -1,128 +1,44 @@
-# HelloWorld
+# Foundry Coding Agent
 
-A minimal "hello world" hosted agent using the [Agent Framework](https://github.com/microsoft/agent-framework) with the Responses protocol in C#. This is the recommended starting point for understanding how agents are hosted on Foundry.
+A C# coding agent backed by the model configured in your Microsoft Foundry project. Ask it to explain a codebase, make a focused change, or investigate a failing build. In local workspace mode it can list files, search text, read files, create files, and replace a uniquely matched block of text.
 
-## Prerequisites
+## Run locally
 
-1. An existing Foundry project with a deployed model (or create them during setup in Option 1).
-2. **[.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)** or later.
+You need the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0), Python 3 for the terminal client, and a Foundry project with a deployed model. Sign in with an Azure identity that can use the project, for example with `az login`.
 
-## Option 1: Azure Developer CLI (`azd`)
-
-<details>
-<summary><strong>Show steps</strong></summary>
-
-### Prerequisites
-
-1. **Azure Developer CLI (`azd`)** — [Install azd](https://learn.microsoft.com/en-us/azure/developer/azure-developer-cli/install-azd)
-2. Install the Foundry extension:
-
-   ```bash
-   azd ext install microsoft.foundry
-   ```
-
-3. Authenticate:
-
-   ```bash
-   azd auth login
-   ```
-
-### Initialize the agent project
-
-No cloning required. Create a new folder and initialize from the manifest:
+From this directory, set the project endpoint, deployment name, and workspace, then start the server.
 
 ```bash
-mkdir hello-world-agent && cd hello-world-agent
-azd ai agent init --deploy-mode container -m https://github.com/microsoft-foundry/foundry-samples/blob/main/samples/csharp/hosted-agents/agent-framework/hello-world/azure.yaml
+export FOUNDRY_PROJECT_ENDPOINT='<Foundry project endpoint>'
+export AZURE_AI_MODEL_DEPLOYMENT_NAME='<model deployment name>'
+export CODING_AGENT_WORKSPACE="$PWD"
+
+cd src/hello-world-dotnet-agent-framework
+dotnet run --project hello-world.csproj
 ```
 
-Follow the prompts to configure your Foundry project and model deployment. If you don't have an existing Foundry project, `azd ai agent init` will guide you through creating one.
+Set `CODING_AGENT_WORKSPACE` to an absolute path to work on another checkout. The Web API listens on loopback in workspace mode. Use a checkout you intend to share with your configured Foundry model, since file contents can be included in model requests.
 
-### Provision Azure resources (if needed)
-
-If you don't already have a Foundry project and model deployment:
+In a second terminal, from the directory containing this README:
 
 ```bash
-azd provision
+python3 chat.py
 ```
 
-### Run the agent locally
+Start with **“Read AGENTS.md and explain how this project starts the agent.”** Then ask for a small change to try the editing tools. Use `/new` to start a fresh conversation or `/exit` to quit. For a single request, pass a prompt to `python3 chat.py`.
+
+You can also use the existing VS Code **Debug Local Agent HTTP Server** configuration. Open this directory as the workspace and set the Foundry endpoint and model in `src/hello-world-dotnet-agent-framework/.env` or in VS Code’s environment. Open the Agent Inspector when the server starts.
+
+### Let the agent run a check
+
+Before starting the server, optionally set `CODING_AGENT_VERIFY_COMMAND` to a JSON array containing a program and its arguments. The command runs from the selected workspace. For example, to let the agent build this project:
 
 ```bash
-azd ai agent run
+export CODING_AGENT_VERIFY_COMMAND='["dotnet","build","src/hello-world-dotnet-agent-framework/hello-world.csproj"]'
 ```
 
-The agent host will start on `http://localhost:8088`.
+Configure verification only for a trusted checkout. Build and test commands execute project code with your account’s permissions. The agent can request the configured command; it has no general-purpose shell tool.
 
-### Invoke the local agent
+## Azure hosting
 
-In a separate terminal, send a request to the agent:
-
-```bash
-azd ai agent invoke --local "What is Microsoft Foundry?"
-azd ai agent invoke --local "Can you summarize that?"
-```
-
-Consecutive invokes reuse the same session automatically.
-
-### Deploy to Foundry
-
-Once tested locally, deploy to Microsoft Foundry:
-
-```bash
-azd deploy
-```
-
-For the full deployment guide, see [Deploy a hosted agent](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/deploy-hosted-agent).
-
-### Invoke the deployed agent
-
-```bash
-azd ai agent invoke "What is Microsoft Foundry?"
-```
-
-</details>
-
-## Option 2: VS Code (Foundry Toolkit)
-
-### Prerequisites
-
-1. **VS Code** with the **[Foundry Toolkit](https://marketplace.visualstudio.com/items?itemName=ms-windows-ai-studio.windows-ai-studio)** extension installed.
-2. [C# Dev Kit](https://marketplace.visualstudio.com/items?itemName=ms-dotnettools.csdevkit) extension.
-3. Command Palette (`Ctrl+Shift+P`) → **C#: Check Workspace Requirements** to confirm the toolchain is ready.
-
-### Run and debug the agent
-
-Press **F5** to start the agent. The agent starts and the **Agent Inspector** opens automatically. Chat with the agent in the Inspector.
-
-### Or run manually, then open the Inspector
-
-1. Restore dependencies:
-
-   ```bash
-   dotnet restore
-   ```
-
-2. Configure the agent: copy `.env.example` to `.env` and fill in the values. The agent loads `.env` automatically on startup.
-
-3. Sign in to Azure with the Azure CLI:
-
-   ```bash
-   az login
-   ```
-
-4. Start the agent (listens on `http://localhost:8088`):
-
-   ```bash
-   dotnet run
-   ```
-
-5. Open the Command Palette (`Ctrl+Shift+P`) → **Foundry Toolkit: Open Agent Inspector**, then send a message to test.
-
-### Deploy to Foundry
-
-1. Open the Command Palette (`Ctrl+Shift+P`) and run **Foundry Toolkit: Deploy Hosted Agent**. The extension opens a **Deploy Hosted Agent** wizard and reads `agent.yaml` to auto-populate settings.
-2. If prompted, complete **Foundry Project Setup** to select subscription and project.
-3. On the **Basics** tab, choose deployment method (**Code** or **Container**) and confirm the agent name.
-4. On **Review + Deploy**, confirm runtime details, pick **CPU and Memory** size, and click **Deploy**.
-5. After deployment, invoke the agent in the Agent Playground and stream live logs from the **Logs** tab.
+The existing `azure.yaml` describes the Foundry hosted agent and its model deployment. The hosted instance provides coding help using the content supplied in requests. Workspace tools are available only in the local server. Follow the [Foundry hosted deployment guide](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/deploy-hosted-agent) to deploy an updated container.

@@ -36,7 +36,8 @@
             "options": {
                 "cwd": "${workspaceFolder}/src/hello-world-dotnet-agent-framework",
                 "env": {
-                    "ASPNETCORE_URLS": "http://localhost:8088"
+                    "ASPNETCORE_URLS": "http://localhost:8088",
+                    "CODING_AGENT_WORKSPACE": "${workspaceFolder}"
                 }
             },
             "dependsOn": ["build"],

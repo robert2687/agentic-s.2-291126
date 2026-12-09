@@ -37,8 +37,8 @@ services:
       - ai-project
     kind: hosted
     name: hello-world-dotnet-agent-framework
-    displayName: Hello World (.NET, Agent Framework)
-    description: Minimal Hello World agent using the Responses protocol with the Agent Framework approach in C#. Uses Microsoft.Agents.AI to create an AIAgent backed by a Foundry model, hosted via AgentHost.CreateBuilder() for automatic port, health, and telemetry configuration.
+    displayName: Coding Agent (.NET, Agent Framework)
+    description: Coding assistant backed by a Foundry model. Local sessions can inspect, edit, and verify a configured workspace.
     protocols:
       - protocol: responses
         version: 2.0.0
