@@ -60,7 +60,7 @@ The server loads `.env.development.local` and `.env`. Keep API keys in the serve
 
 ## Model configuration
 
-Agentic Studio supports NVIDIA NIM and Gemini. With NVIDIA configured and no model override, the default is **Step 5 Preview** (`stepfun-ai/step-5-preview`). It is a reasoning model, so generation may take longer than faster models. You can change the default in **Settings**.
+Agentic Studio supports NVIDIA NIM and Gemini. The default **Auto · per-agent** mode uses each pipeline agent's configured model; agents set to Auto use their provider-aware server default. If a request times out, Auto retries once with a faster model (or a vision-capable model when images are attached). Configure individual models in **Agents**, or choose one model for the whole pipeline in **Settings** or the generation screen. With NVIDIA configured and no model override, the server default is **Step 5 Preview** (`stepfun-ai/step-5-preview`). It is a reasoning model, so generation may take longer than faster models.
 
 Optional model settings:
 

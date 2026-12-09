@@ -1,5 +1,7 @@
 export type AgentId = 'planner' | 'designer' | 'architect' | 'coder' | 'patcher';
 
+export const AUTO_MODEL_ID = 'auto';
+
 export type AgentStatus = 'idle' | 'running' | 'done' | 'error';
 
 export type ProjectStatus = 'Ready' | 'Building' | 'Live' | 'Error';

@@ -22,6 +22,7 @@ import type {
   ProjectFile,
   ProjectState,
 } from '../../shared/types.js';
+import { AUTO_MODEL_ID } from '../../shared/types.js';
 import {
   generateStructuredJson,
   generateText,
@@ -36,6 +37,8 @@ import { SHADCN_FILES } from './shadcn.js';
 import { ALLOWED_DEPS, baseTemplate, inferLanguage } from './template.js';
 
 export type EventEmitterFn = (event: AgentEvent) => void;
+
+type ResolvedAgentConfig = AgentConfig & { autoFallback: boolean };
 
 function makeEvent(
   agent: AgentId,
@@ -65,14 +68,26 @@ function isStructuredOutputFailure(err: unknown): boolean {
 function getAgentConfig(
   agentId: AgentId,
   overrides?: Record<string, { systemPrompt?: string; model?: string; temperature?: number }>,
-  fallbackModel?: string
-): AgentConfig {
+  fallbackModel?: string,
+  autoFallbacks?: Map<string, string>
+): ResolvedAgentConfig {
   const base = studioStore.listAgents().find((a) => a.id === agentId)!;
   const ov = overrides?.[agentId];
+  const requestedModel = ov?.model ?? fallbackModel ?? base.model;
+  const resolvedModel =
+    !requestedModel || requestedModel === AUTO_MODEL_ID
+      ? base.model && base.model !== AUTO_MODEL_ID
+        ? base.model
+        : getDefaultModelForAgent(agentId)
+      : requestedModel;
   return {
     ...base,
     systemPrompt: ov?.systemPrompt ?? base.systemPrompt,
-    model: ov?.model ?? fallbackModel ?? base.model ?? getDefaultModelForAgent(agentId),
+    model:
+      requestedModel === AUTO_MODEL_ID
+        ? autoFallbacks?.get(resolvedModel) ?? resolvedModel
+        : resolvedModel,
+    autoFallback: requestedModel === AUTO_MODEL_ID,
     temperature: ov?.temperature ?? base.temperature,
   };
 }
@@ -174,15 +189,28 @@ type PipelineState = typeof PipelineAnnotation.State;
 function createGraphNodes(
   emit: EventEmitterFn,
   overrides?: Record<string, { systemPrompt?: string; model?: string; temperature?: number }>,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  autoFallbacks = new Map<string, string>()
 ) {
   const recordEvent = (state: PipelineState, event: AgentEvent): AgentEvent[] => {
     emit(event);
     return [...state.logs, event];
   };
+  const reportAutoFallback =
+    (agent: AgentId, record: (event: AgentEvent) => void) =>
+    (timedOutModel: string, fallbackModel: string) => {
+      autoFallbacks.set(timedOutModel, fallbackModel);
+      const event = makeEvent(
+        agent,
+        'running',
+        `Timed out using ${timedOutModel}; retrying with ${fallbackModel}.`
+      );
+      emit(event);
+      record(event);
+    };
 
   const plannerNode = async (state: PipelineState): Promise<Partial<PipelineState>> => {
-    const cfg = getAgentConfig('planner', overrides, state.model);
+    const cfg = getAgentConfig('planner', overrides, state.model, autoFallbacks);
     let logs = recordEvent(
       state,
       makeEvent('planner', 'running', `Analyzing prompt and defining PRD using ${cfg.model}...`)
@@ -195,6 +223,10 @@ function createGraphNodes(
         attachments: state.attachments,
         temperature: cfg.temperature,
         signal,
+        autoFallback: cfg.autoFallback,
+        onAutoFallback: reportAutoFallback('planner', (event) => {
+          logs = [...logs, event];
+        }),
         zodSchema: PrdArtifactSchema,
         responseSchema: {
           type: Type.OBJECT,
@@ -244,7 +276,7 @@ function createGraphNodes(
   };
 
   const designerNode = async (state: PipelineState): Promise<Partial<PipelineState>> => {
-    const cfg = getAgentConfig('designer', overrides, state.model);
+    const cfg = getAgentConfig('designer', overrides, state.model, autoFallbacks);
     let logs = recordEvent(
       state,
       makeEvent('designer', 'running', `Synthesizing visual design tokens and component kit...`)
@@ -258,6 +290,10 @@ function createGraphNodes(
         attachments: state.attachments?.filter((a) => a.kind === 'image'),
         temperature: cfg.temperature,
         signal,
+        autoFallback: cfg.autoFallback,
+        onAutoFallback: reportAutoFallback('designer', (event) => {
+          logs = [...logs, event];
+        }),
         zodSchema: DesignSystemArtifactSchema,
         responseSchema: {
           type: Type.OBJECT,
@@ -335,7 +371,7 @@ function createGraphNodes(
   };
 
   const architectNode = async (state: PipelineState): Promise<Partial<PipelineState>> => {
-    const cfg = getAgentConfig('architect', overrides, state.model);
+    const cfg = getAgentConfig('architect', overrides, state.model, autoFallbacks);
     let logs = recordEvent(
       state,
       makeEvent('architect', 'running', `Mapping file tree, dependencies, and TypeScript schemas...`)
@@ -347,6 +383,10 @@ function createGraphNodes(
         systemInstruction: cfg.systemPrompt,
         temperature: cfg.temperature,
         signal,
+        autoFallback: cfg.autoFallback,
+        onAutoFallback: reportAutoFallback('architect', (event) => {
+          logs = [...logs, event];
+        }),
         zodSchema: ArchitectureArtifactSchema,
         repair: (raw) => repairArchitecture(raw),
         responseSchema: {
@@ -376,7 +416,7 @@ function createGraphNodes(
           },
           required: ['fileTree', 'dependencies', 'dataModels', 'interfaces'],
         },
-        prompt: `PRD:\n${JSON.stringify(state.prd, null, 2)}\nDesign System:\n${JSON.stringify(state.designSystem, null, 2)}\nDefine a clean modular React + Vite + TypeScript file tree. Pre-bundled shadcn/ui primitives already exist at src/lib/utils.js and src/components/ui/{button,card,input,textarea,badge,label}.jsx. Keep runtime package imports limited to react, react-dom, lucide-react, clsx, tailwind-merge, class-variance-authority, @radix-ui/react-slot, and zustand.`,
+        prompt: `PRD:\n${JSON.stringify(state.prd, null, 2)}\nDesign System:\n${JSON.stringify(state.designSystem, null, 2)}\nDefine a clean modular React + Vite + TypeScript file tree. Pre-bundled shadcn/ui primitives already exist at src/lib/utils.js and src/components/ui/{button,card,input,textarea,badge,label,alert}.jsx. Keep runtime package imports limited to react, react-dom, lucide-react, clsx, tailwind-merge, class-variance-authority, @radix-ui/react-slot, and zustand.`,
       });
 
       const doneEv = makeEvent(
@@ -396,7 +436,7 @@ function createGraphNodes(
   };
 
   const coderNode = async (state: PipelineState): Promise<Partial<PipelineState>> => {
-    const cfg = getAgentConfig('coder', overrides, state.model);
+    const cfg = getAgentConfig('coder', overrides, state.model, autoFallbacks);
     let logs = recordEvent(
       state,
       makeEvent('coder', 'running', `Generating complete TypeScript, React, and Tailwind modules...`)
@@ -413,7 +453,7 @@ No markdown fences, no prose outside <<<FILE: ...>>> blocks.`;
 
     const coderPrompt = `Generate the COMPLETE runnable React + TypeScript + Tailwind application modules under src/.
 Available packages: ${allowedList}. Do NOT import any other external package!
-Pre-bundled shadcn/ui components are already available via @/components/ui/button, @/components/ui/card, @/components/ui/input, @/components/ui/textarea, @/components/ui/badge, @/components/ui/label, and @/lib/utils (cn).
+Pre-bundled shadcn/ui components are already available via @/components/ui/button, @/components/ui/card, @/components/ui/input, @/components/ui/textarea, @/components/ui/badge, @/components/ui/label, @/components/ui/alert, and @/lib/utils (cn).
 
 PRD:
 ${JSON.stringify(state.prd, null, 2)}
@@ -450,6 +490,10 @@ STRICT RULES:
           temperature: cfg.temperature,
           maxTokens: 24000,
           signal,
+          autoFallback: cfg.autoFallback,
+          onAutoFallback: reportAutoFallback('coder', (event) => {
+            logs = [...logs, event];
+          }),
         });
         parsedMap = parseFiles(raw);
       }
@@ -463,6 +507,10 @@ STRICT RULES:
           temperature: cfg.temperature,
           maxTokens: 24000,
           signal,
+          autoFallback: cfg.autoFallback,
+          onAutoFallback: reportAutoFallback('coder', (event) => {
+            logs = [...logs, event];
+          }),
           zodSchema: GeneratedFilesOutputSchema,
           responseSchema: {
             type: Type.OBJECT,
@@ -559,7 +607,7 @@ STRICT RULES:
   };
 
   const patcherNode = async (state: PipelineState): Promise<Partial<PipelineState>> => {
-    const cfg = getAgentConfig('patcher', overrides, state.model);
+    const cfg = getAgentConfig('patcher', overrides, state.model, autoFallbacks);
     const attemptNum = state.retryCount + 1;
     const errorSummary = state.buildErrors.join('\n');
 
@@ -591,6 +639,10 @@ STRICT RULES:
           temperature: cfg.temperature,
           maxTokens: 24000,
           signal,
+          autoFallback: cfg.autoFallback,
+          onAutoFallback: reportAutoFallback('patcher', (event) => {
+            logs = [...logs, event];
+          }),
           zodSchema: PatchOutputSchema,
           responseSchema: {
             type: Type.OBJECT,
@@ -652,6 +704,10 @@ Rules: minimal changes, keep behaviour, only edit files under src/, do not add p
           temperature: cfg.temperature,
           maxTokens: 24000,
           signal,
+          autoFallback: cfg.autoFallback,
+          onAutoFallback: reportAutoFallback('patcher', (event) => {
+            logs = [...logs, event];
+          }),
           prompt: `ERROR LOG:\n${errorSummary.slice(-6000)}\n\nCURRENT FILES:\n${srcOnlyBlocks}`,
         });
 
@@ -851,8 +907,8 @@ export async function runRefinementPipeline(params: {
   onEvent: EventEmitterFn;
 }): Promise<{ files: ProjectFile[]; prd?: PrdArtifact; logs: AgentEvent[]; escalated: boolean }> {
   const model = params.model?.trim() || getDefaultModel();
-  const plannerCfg = getAgentConfig('planner', undefined, model);
-  const coderCfg = getAgentConfig('coder', undefined, model);
+  const autoFallbacks = new Map<string, string>();
+  const plannerCfg = getAgentConfig('planner', undefined, model, autoFallbacks);
   const logs: AgentEvent[] = [];
 
   const emit = (ev: AgentEvent) => {
@@ -868,6 +924,17 @@ export async function runRefinementPipeline(params: {
     attachments: params.attachments,
     temperature: plannerCfg.temperature,
     signal: params.signal,
+    autoFallback: plannerCfg.autoFallback,
+    onAutoFallback: (timedOutModel, fallbackModel) => {
+      autoFallbacks.set(timedOutModel, fallbackModel);
+      emit(
+        makeEvent(
+          'planner',
+          'running',
+          `Timed out using ${timedOutModel}; retrying with ${fallbackModel}.`
+        )
+      );
+    },
     zodSchema: PrdArtifactSchema,
     responseSchema: {
       type: Type.OBJECT,
@@ -887,6 +954,7 @@ export async function runRefinementPipeline(params: {
   emit(makeEvent('planner', 'done', `Updated PRD for "${updatedPrd.appName}".`));
   emit(makeEvent('coder', 'running', `Applying requested changes across project modules...`));
 
+  const coderCfg = getAgentConfig('coder', undefined, model, autoFallbacks);
   const refineSystem = `${coderCfg.systemPrompt}
 
 Output ONLY the files under src/ that need to change (do NOT output src/main.tsx or src/index.css) in this exact format:
@@ -909,6 +977,17 @@ No markdown fences, no prose outside file blocks.`;
     temperature: coderCfg.temperature,
     maxTokens: 24000,
     signal: params.signal,
+    autoFallback: coderCfg.autoFallback,
+    onAutoFallback: (timedOutModel, fallbackModel) => {
+      autoFallbacks.set(timedOutModel, fallbackModel);
+      emit(
+        makeEvent(
+          'coder',
+          'running',
+          `Timed out using ${timedOutModel}; retrying with ${fallbackModel}.`
+        )
+      );
+    },
     prompt: `Apply this refinement request to the existing application files.
 <user_idea>
 ${params.refinementPrompt}
@@ -945,6 +1024,17 @@ Keep imports restricted to react, react-dom, lucide-react, clsx, tailwind-merge,
       temperature: coderCfg.temperature,
       maxTokens: 24000,
       signal: params.signal,
+      autoFallback: coderCfg.autoFallback,
+      onAutoFallback: (timedOutModel, fallbackModel) => {
+        autoFallbacks.set(timedOutModel, fallbackModel);
+        emit(
+          makeEvent(
+            'coder',
+            'running',
+            `Timed out using ${timedOutModel}; retrying with ${fallbackModel}.`
+          )
+        );
+      },
       zodSchema: GeneratedFilesOutputSchema,
       responseSchema: {
         type: Type.OBJECT,
@@ -993,6 +1083,7 @@ Keep imports restricted to react, react-dom, lucide-react, clsx, tailwind-merge,
     files: nextFiles,
     retryCount: 0,
     model,
+    autoFallbacks,
     signal: params.signal,
     onEvent: emit,
   });
@@ -1016,11 +1107,17 @@ export async function runPatcherPipeline(params: {
   files: ProjectFile[];
   retryCount?: number;
   model?: string;
+  autoFallbacks?: Map<string, string>;
   signal?: AbortSignal;
   onEvent: EventEmitterFn;
 }): Promise<PatchResult & { retryCount: number; escalated: boolean; logs: AgentEvent[] }> {
   const model = params.model?.trim() || getDefaultModel();
-  const nodes = createGraphNodes(params.onEvent, undefined, params.signal);
+  const nodes = createGraphNodes(
+    params.onEvent,
+    undefined,
+    params.signal,
+    params.autoFallbacks
+  );
 
   const patchGraph = new StateGraph(PipelineAnnotation)
     .addNode('patcher', nodes.patcherNode)

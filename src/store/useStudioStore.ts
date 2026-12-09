@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { AUTO_MODEL_ID } from '../../shared/types';
 import type {
   AgentConfig,
   AgentEvent,
@@ -26,8 +27,9 @@ const LS_PROJECTS_KEY = 'agentic-studio:projects';
 const LS_AGENTS_KEY = 'agentic-studio:agents';
 const LS_THEME_KEY = 'agentic-studio:theme';
 const LS_MODEL_KEY = 'agentic-studio:default-model';
-const DEFAULT_MODEL = 'nvidia:stepfun-ai/step-5-preview';
+const DEFAULT_MODEL = AUTO_MODEL_ID;
 const PREVIOUS_DEFAULT_MODELS = new Set([
+  'nvidia:stepfun-ai/step-5-preview',
   'nvidia:nvidia/nemotron-3-ultra-550b-a55b',
   'nvidia:nvidia/nemotron-3.5-bolt-e4b',
 ]);
@@ -43,6 +45,7 @@ function getPreferredModel(): string {
 }
 
 export const AVAILABLE_MODELS = [
+  { id: AUTO_MODEL_ID, label: 'Auto · per-agent' },
   { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen' },
   { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro' },
   { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash' },
@@ -58,6 +61,10 @@ export const AVAILABLE_MODELS = [
   {
     id: 'nvidia:nvidia/nemotron-3.5-bolt-e4b',
     label: 'NVIDIA Nemotron 3.5 Bolt E4B (Fast)',
+  },
+  {
+    id: 'nvidia:nvidia/nemotron-3.5-lightning-30b-a3b',
+    label: 'NVIDIA Nemotron 3.5 Lightning 30B',
   },
   {
     id: 'nvidia:nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
@@ -94,7 +101,7 @@ function mergeProviderModels(
   };
   for (const m of AVAILABLE_MODELS) {
     const provider = getModelProvider(m.id);
-    if (available && !available.has(provider)) continue;
+    if (m.id !== AUTO_MODEL_ID && available && !available.has(provider)) continue;
     add(m.id, m.label);
   }
   if (providerMap) {
@@ -128,6 +135,7 @@ function resolveDefaultModel(
   providers: string[] | undefined,
   availableModels: Array<{ id: string; label: string }>
 ): string {
+  if (preferredModel === AUTO_MODEL_ID) return AUTO_MODEL_ID;
   if (!providers?.length || providers.includes(getModelProvider(preferredModel))) {
     return preferredModel;
   }
@@ -950,7 +958,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
     for (const ag of get().agents) {
       agentOverrides[ag.id] = {
         systemPrompt: ag.systemPrompt,
-        model: modelOverride || ag.model,
+        model: model === AUTO_MODEL_ID ? AUTO_MODEL_ID : model,
         temperature: ag.temperature,
       };
     }

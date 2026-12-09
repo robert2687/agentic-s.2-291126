@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { PrdArtifactSchema, repairPrd } from '../shared/schemas.js';
 import type { AgentId, AttachmentPayload } from '../shared/types.js';
 import { extractJson } from './agents/parse.js';
-import type { ImagePart } from './llm/provider.js';
+import type { CompletionRequest, CompletionResult, ImagePart } from './llm/provider.js';
 import {
   completeWith,
   getEnvironmentValue,
@@ -159,6 +159,7 @@ function isAbortOrFatalError(err: Error): boolean {
   return (
     err.name === 'AbortError' ||
     err.message.includes('aborted') ||
+    /timed out after \d+ ms/i.test(err.message) ||
     err.message.includes('API_KEY_INVALID') ||
     err.message.includes('PERMISSION_DENIED') ||
     err.message.includes('NOT_FOUND') ||
@@ -167,8 +168,23 @@ function isAbortOrFatalError(err: Error): boolean {
   );
 }
 
+function getAutoTimeoutFallback(modelSpec: string, hasImages: boolean): string | undefined {
+  const { provider, model } = parseModelSpec(modelSpec);
+  const fallback =
+    provider === 'nvidia'
+      ? hasImages
+        ? 'nvidia:moonshotai/kimi-k3.1-pro'
+        : 'nvidia:nvidia/nemotron-3.5-lightning-30b-a3b'
+      : provider === 'gemini'
+        ? 'gemini-2.5-flash'
+        : undefined;
+  return fallback && parseModelSpec(fallback).model !== model ? fallback : undefined;
+}
+
 export interface TextGenerationOptions {
   model?: string;
+  autoFallback?: boolean;
+  onAutoFallback?: (timedOutModel: string, fallbackModel: string) => void;
   systemInstruction: string;
   prompt: string;
   attachments?: AttachmentPayload[];
@@ -214,7 +230,7 @@ export async function generateText(options: TextGenerationOptions): Promise<stri
   }
   const { effectiveSpec } = resolveProviderSpec(options.model);
   const userMsg = buildUserPayload(options.prompt, options.attachments);
-  const result = await completeWith(effectiveSpec, {
+  const request: Omit<CompletionRequest, 'model'> = {
     messages: [
       { role: 'system', content: options.systemInstruction },
       { role: 'user', content: userMsg.content, images: userMsg.images },
@@ -222,7 +238,22 @@ export async function generateText(options: TextGenerationOptions): Promise<stri
     temperature: options.temperature,
     maxTokens: options.maxTokens,
     signal: options.signal,
-  });
+  };
+  let result: CompletionResult;
+  try {
+    result = await completeWith(effectiveSpec, request);
+  } catch (err) {
+    const error = err instanceof Error ? err : new Error(String(err));
+    const fallback = options.autoFallback && /timed out after \d+ ms/i.test(error.message)
+      ? getAutoTimeoutFallback(
+          effectiveSpec,
+          options.attachments?.some((attachment) => attachment.kind === 'image') ?? false
+        )
+      : undefined;
+    if (!fallback) throw error;
+    options.onAutoFallback?.(effectiveSpec, fallback);
+    result = await completeWith(fallback, request);
+  }
 
   if (options.onUsage && result.usage) {
     options.onUsage(result.usage);
@@ -232,6 +263,8 @@ export async function generateText(options: TextGenerationOptions): Promise<stri
 
 export interface StructuredGeminiOptions<T> {
   model?: string;
+  autoFallback?: boolean;
+  onAutoFallback?: (timedOutModel: string, fallbackModel: string) => void;
   systemInstruction: string;
   prompt: string;
   attachments?: AttachmentPayload[];
@@ -259,9 +292,12 @@ export interface StructuredGeminiOptions<T> {
 export async function generateStructuredJson<T>(
   options: StructuredGeminiOptions<T>
 ): Promise<T> {
-  const { effectiveSpec, provider } = resolveProviderSpec(options.model);
+  const resolved = resolveProviderSpec(options.model);
+  let effectiveSpec = resolved.effectiveSpec;
+  let provider = resolved.provider;
   const maxRetries = options.maxRetries ?? 2;
   let lastError: Error | null = null;
+  let autoFallbackAttempted = false;
   const isPrdSchema = (options.zodSchema as unknown) === PrdArtifactSchema;
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
@@ -334,6 +370,22 @@ export async function generateStructuredJson<T>(
       return validated;
     } catch (err) {
       lastError = err instanceof Error ? err : new Error(String(err));
+      if (/timed out after \d+ ms/i.test(lastError.message)) {
+        const fallback = options.autoFallback && !autoFallbackAttempted
+          ? getAutoTimeoutFallback(
+              effectiveSpec,
+              options.attachments?.some((attachment) => attachment.kind === 'image') ?? false
+            )
+          : undefined;
+        if (!fallback) throw lastError;
+        options.onAutoFallback?.(effectiveSpec, fallback);
+        effectiveSpec = fallback;
+        provider = parseModelSpec(fallback).provider;
+        autoFallbackAttempted = true;
+        lastError = null;
+        attempt = -1;
+        continue;
+      }
       if (options.signal?.aborted || isAbortOrFatalError(lastError)) {
         throw lastError;
       }

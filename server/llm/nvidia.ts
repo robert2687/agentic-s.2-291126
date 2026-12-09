@@ -8,6 +8,8 @@ const NEMOTRON_MAX_TOKENS = 16_384;
 
 export const NVIDIA_DEFAULT_MODELS = [
   'stepfun-ai/step-5-preview',
+  'nvidia/nemotron-3.5-bolt-e4b',
+  'nvidia/nemotron-3.5-lightning-30b-a3b',
   'nvidia/nemotron-3-ultra-550b-a55b',
   'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
   'moonshotai/kimi-k3.1-pro',
