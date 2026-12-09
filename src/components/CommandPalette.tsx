@@ -44,12 +44,9 @@ export function CommandPalette() {
   const mod = modKeyLabel();
 
   const ensureSession = (fn: () => void) => {
-    if (activeNav !== 'session') {
-      setActiveNav('session');
-      setTimeout(fn, 30);
-    } else {
-      fn();
-    }
+    if (!useStudioStore.getState().activeProjectId) return;
+    if (activeNav !== 'session') setActiveNav('session');
+    fn();
   };
 
   const items = useMemo<PaletteItem[]>(
@@ -99,10 +96,7 @@ export function CommandPalette() {
         label: 'View: Reset Layout',
         category: 'View',
         icon: RotateCcw,
-        run: () => {
-          if (activeNav !== 'session') setActiveNav('session');
-          dispatchWorkbenchCommand({ type: 'reset-layout' });
-        },
+        run: () => ensureSession(() => dispatchWorkbenchCommand({ type: 'reset-layout' })),
       },
       {
         id: 'help-shortcuts',

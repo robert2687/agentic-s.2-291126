@@ -82,6 +82,9 @@ Model IDs can be provider-qualified, such as `nvidia:stepfun-ai/step-5-preview`.
 | Variable | Purpose |
 | --- | --- |
 | `PORT` | HTTP port; defaults to `3000`. |
+| `STUDIO_HOST` | Bind address; defaults to `127.0.0.1`. Non-loopback addresses require configured accounts. |
+| `STUDIO_USERS` | Production-only JSON object mapping usernames to passwords of at least 16 characters. |
+| `STUDIO_TRUST_PROXY` | Number of trusted reverse proxy hops; defaults to `0`. |
 | `CORS_ORIGIN` | Comma-separated allowed browser origins when hosting the API separately. |
 | `APP_URL` | Additional allowed application origin. |
 | `SUPABASE_URL` | Enables optional Supabase project persistence when used with a server-side secret. |
@@ -101,11 +104,24 @@ create table public.agentic_projects (
 
 Keep Supabase secret and service-role keys server-side; never expose them in frontend code.
 
+### Shared deployments
+
+Build the frontend and run the Express production server behind an HTTPS reverse proxy. Set `STUDIO_USERS` to a JSON object such as `{"alice":"REPLACE_WITH_A_UNIQUE_PASSWORD","bob":"REPLACE_WITH_ANOTHER_PASSWORD"}` using your deployment's secret configuration. Set `STUDIO_TRUST_PROXY` to the number of proxies you operate and have the proxy preserve the public Host and forward the original protocol. Set `STUDIO_HOST=0.0.0.0` only when the proxy needs to reach Studio on another interface.
+
+The browser prompts users to sign in. Projects and agent settings are stored per account. Model pipeline requests are rate limited per account. Existing single-user projects remain in the local workspace. Export them as ZIPs and import them into an account to move the project files. Use separate browser profiles when switching accounts on the same machine.
+
+### Project saves
+
+Edits, snapshots, and deletions are queued in this browser when the API is unavailable. Studio retries on reconnect or when the tab regains focus. If a project changed on the server while you were editing, Studio keeps that version and saves your edits as a recovered project. A pending delete keeps the project if it changed on the server. Studio shows a warning if the browser cannot store a pending change.
+
+Token totals come from provider responses and can be partial. The workbench shows whether usage or pricing is unavailable.
+
 ## Development
 
 ```bash
 bun run dev         # Start the app with Vite middleware and hot reload
 bun run typecheck   # Run TypeScript checks
+bun test            # Run the project sync, account, and usage tests
 bun run lint        # Run the TypeScript checks
 bun run build       # Build the production frontend
 bun run start       # Serve the production build and API (run build first)

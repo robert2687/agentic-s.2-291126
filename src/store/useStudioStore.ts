@@ -20,11 +20,25 @@ import {
   sanitizeAssetFileName,
   toProjectFileArray,
 } from '../lib/projectIO';
-import { studioApi } from '../services/api';
+import { combineProjectUsage } from '../lib/projectUsage';
+import { studioStorageKey } from '../lib/studioAccount';
+import { clearPendingWorkbenchCommands } from '../lib/workbenchEvents';
+import { ProjectConflict, studioApi } from '../services/api';
 import type { ProjectFiles } from '../services/webcontainer';
 
-const LS_PROJECTS_KEY = 'agentic-studio:projects';
-const LS_AGENTS_KEY = 'agentic-studio:agents';
+const LS_PROJECTS_KEY = studioStorageKey('agentic-studio:projects');
+const LS_PROJECT_CACHE_KEY = studioStorageKey('agentic-studio:project-cache');
+const LS_AGENTS_KEY = studioStorageKey('agentic-studio:agents');
+
+interface PendingProjectChange {
+  revision: string;
+  base: string | null;
+}
+
+interface ProjectCache {
+  projects: ProjectState[];
+  pending: Record<string, PendingProjectChange>;
+}
 const LS_THEME_KEY = 'agentic-studio:theme';
 const LS_MODEL_KEY = 'agentic-studio:default-model';
 const DEFAULT_MODEL = AUTO_MODEL_ID;
@@ -34,14 +48,17 @@ const PREVIOUS_DEFAULT_MODELS = new Set([
   'nvidia:nvidia/nemotron-3.5-bolt-e4b',
 ]);
 
-function getPreferredModel(): string {
-  if (typeof localStorage === 'undefined') return DEFAULT_MODEL;
-  const stored = localStorage.getItem(LS_MODEL_KEY);
-  if (!stored || PREVIOUS_DEFAULT_MODELS.has(stored)) {
-    localStorage.setItem(LS_MODEL_KEY, DEFAULT_MODEL);
-    return DEFAULT_MODEL;
+function readPreference(key: string) {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
   }
-  return stored;
+}
+
+function getPreferredModel(): string {
+  const stored = readPreference(LS_MODEL_KEY);
+  return stored && !PREVIOUS_DEFAULT_MODELS.has(stored) ? stored : DEFAULT_MODEL;
 }
 
 export const AVAILABLE_MODELS = [
@@ -164,11 +181,12 @@ function loadFromLocalStorage<T>(key: string, fallback: T): T {
   }
 }
 
-function saveToLocalStorage<T>(key: string, val: T): void {
+function saveToLocalStorage<T>(key: string, val: T): boolean {
   try {
     localStorage.setItem(key, JSON.stringify(val));
+    return true;
   } catch {
-    // Ignore storage quota errors
+    return false;
   }
 }
 
@@ -232,6 +250,11 @@ interface StudioStore {
   dismissCompatModal: () => void;
   setRuntimeMode: (mode: 'sandbox' | 'webcontainer') => void;
 
+  projectCacheFailed: boolean;
+  pendingProjectChanges: number;
+  projectSyncNotice: string | null;
+  syncProjects: () => Promise<void>;
+  dismissProjectSyncNotice: () => void;
   hydrate: () => Promise<void>;
   openProject: (projectId: string) => void;
   closeActiveProject: () => void;
@@ -279,17 +302,59 @@ interface StudioStore {
   resetAgentConfigs: () => Promise<void>;
 }
 
+const cached = loadFromLocalStorage<ProjectCache | null>(LS_PROJECT_CACHE_KEY, null);
+const legacy = loadFromLocalStorage<ProjectState[]>(LS_PROJECTS_KEY, []);
+const pending = new Map(Object.entries(cached?.pending ?? {}));
+let legacyPending = legacy.length > 0;
+let syncTimer: ReturnType<typeof setTimeout> | undefined;
+let inFlight: Promise<void> | undefined;
+let syncAgain = false;
+
+function persistProjects(projects: ProjectState[]) {
+  const saved = saveToLocalStorage(LS_PROJECT_CACHE_KEY, {
+    projects,
+    pending: Object.fromEntries(pending),
+  });
+  if (saved && !legacyPending) {
+    try {
+      localStorage.removeItem(LS_PROJECTS_KEY);
+    } catch {
+      // The current cache already contains the projects.
+    }
+  }
+  useStudioStore.setState({ projectCacheFailed: !saved, pendingProjectChanges: pending.size });
+}
+
+function stageProject(projects: ProjectState[], id: string, baseProject?: ProjectState) {
+  // The generation request owns its draft until the first completed build arrives.
+  if (projects.find((project) => project.id === id)?.status === 'Building') {
+    persistProjects(projects);
+    return;
+  }
+  const previous = pending.get(id);
+  const base = baseProject ?? useStudioStore.getState().projects.find((project) => project.id === id);
+  pending.set(id, {
+    revision: crypto.randomUUID(),
+    base: previous ? previous.base : base?.revision ?? base?.updatedAt ?? null,
+  });
+  persistProjects(projects);
+  if (inFlight) syncAgain = true;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(() => void useStudioStore.getState().syncProjects(), 700);
+}
+
 export const useStudioStore = create<StudioStore>((set, get) => ({
   activeNav: 'home',
   sidebarCollapsed: false,
-  theme: (typeof localStorage !== 'undefined' && localStorage.getItem(LS_THEME_KEY) === 'light'
-    ? 'light'
-    : 'dark') as 'dark' | 'light',
+  theme: readPreference(LS_THEME_KEY) === 'light' ? 'light' : 'dark',
   defaultModel: getPreferredModel(),
   availableModels: AVAILABLE_MODELS,
   capabilities: null,
 
-  projects: loadFromLocalStorage<ProjectState[]>(LS_PROJECTS_KEY, []),
+  projects: cached?.projects ?? legacy,
+  projectCacheFailed: false,
+  pendingProjectChanges: pending.size,
+  projectSyncNotice: null,
   activeProjectId: null,
   agents: loadFromLocalStorage<AgentConfig[]>(LS_AGENTS_KEY, []),
   agentStatuses: { ...DEFAULT_AGENT_STATUSES },
@@ -309,7 +374,10 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
   compatModalDismissed: false,
   runtimeMode: 'sandbox',
 
-  setActiveNav: (nav) => set({ activeNav: nav }),
+  setActiveNav: (nav) => {
+    if (nav !== 'session') clearPendingWorkbenchCommands();
+    set({ activeNav: nav });
+  },
   toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
 
   setTheme: (theme) => {
@@ -376,57 +444,152 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
   dismissCompatModal: () => set({ compatModalDismissed: true }),
   setRuntimeMode: (mode) => set({ runtimeMode: mode }),
 
+  dismissProjectSyncNotice: () => set({ projectSyncNotice: null }),
+
+  syncProjects: () => {
+    if (inFlight) return inFlight;
+    if (!pending.size) return Promise.resolve();
+    clearTimeout(syncTimer);
+
+    inFlight = (async () => {
+      for (const [id, change] of pending) {
+        const project = get().projects.find((candidate) => candidate.id === id);
+        try {
+          const saved = project
+            ? await studioApi.saveProject({ ...project, revision: change.revision }, change.base)
+            : await studioApi.deleteProject(id, change.base);
+          const latest = pending.get(id);
+          if (latest === change) {
+            pending.delete(id);
+            if (saved) {
+              set((state) => ({
+                projects: state.projects.map((candidate) => candidate.id === id ? saved : candidate),
+              }));
+            }
+          } else if (latest) {
+            latest.base = saved?.revision ?? saved?.updatedAt ?? null;
+          }
+          persistProjects(get().projects);
+        } catch (error) {
+          if (!(error instanceof ProjectConflict)) {
+            continue;
+          }
+          const current = get().projects.find((candidate) => candidate.id === id);
+          pending.delete(id);
+          const remote = error.project;
+          const projects = get().projects.filter((candidate) => candidate.id !== id);
+          if (remote) projects.unshift(remote);
+          if (current) {
+            const copy = {
+              ...current,
+              id: `proj-${crypto.randomUUID()}`,
+              name: `${current.name.slice(0, 144)} (recovered)`,
+              revision: undefined,
+              updatedAt: new Date().toISOString(),
+            };
+            projects.unshift(copy);
+            pending.set(copy.id, { revision: crypto.randomUUID(), base: null });
+            set((state) => ({
+              projects,
+              activeProjectId: state.activeProjectId === id ? copy.id : state.activeProjectId,
+              projectSyncNotice: 'The server version changed. Your edits are in a recovered project.',
+            }));
+          } else {
+            set({
+              projects,
+              projectSyncNotice: 'The project changed on the server and was kept.',
+            });
+          }
+          persistProjects(projects);
+        }
+      }
+    })().finally(() => {
+      inFlight = undefined;
+      if (syncAgain) {
+        syncAgain = false;
+        clearTimeout(syncTimer);
+        syncTimer = setTimeout(() => void get().syncProjects(), 700);
+      }
+    });
+    return inFlight;
+  },
+
   hydrate: async () => {
-    const theme = get().theme;
-    if (typeof document !== 'undefined') {
-      document.documentElement.classList.toggle('dark', theme === 'dark');
-    }
+    const before = new Map(get().projects.map((project) => [project.id, project]));
+    const otherRequests = Promise.allSettled([
+      studioApi.getCapabilities(),
+      studioApi.listAgents(),
+      studioApi.listModels(),
+    ] as const);
 
     try {
-      const [caps, projects, agents, providerModels] = await Promise.all([
-        studioApi.getCapabilities(),
-        studioApi.listProjects(),
-        studioApi.listAgents(),
-        studioApi.listModels().catch(() => ({})),
-      ]);
-
-      const normalized = projects.map((p) => ({
-        ...p,
-        versions:
-          p.versions && p.versions.length > 0
-            ? p.versions
-            : [makeVersion(p.files, 'v1 · Initial Snapshot', 'coder')],
-        usage: p.usage ?? {
-          inputTokens: 1850,
-          outputTokens: 2420,
-          totalTokens: 4270,
-          estimatedCostUsd: 0.0144,
-        },
+      const projects = await studioApi.listProjects();
+      const normalized = projects.map((project) => ({
+        ...project,
+        versions: project.versions?.length
+          ? project.versions
+          : [makeVersion(project.files, 'v1 · Initial Snapshot', 'coder')],
       }));
+      const merged = new Map<string, ProjectState>(normalized.map((project) => [project.id, project]));
+      const local = new Map(get().projects.map((project) => [project.id, project]));
 
-      saveToLocalStorage(LS_PROJECTS_KEY, normalized);
-      saveToLocalStorage(LS_AGENTS_KEY, agents);
+      if (legacyPending) {
+        for (const project of legacy) {
+          const remote = merged.get(project.id);
+          if (
+            project.status !== 'Building' && local.has(project.id) && !pending.has(project.id) &&
+            (!remote || Date.parse(project.updatedAt) > Date.parse(remote.updatedAt))
+          ) {
+            pending.set(project.id, { revision: crypto.randomUUID(), base: remote
+              ? project.revision ?? project.updatedAt
+              : null });
+          }
+        }
+        legacyPending = false;
+      }
 
-      const preferredModel = getPreferredModel();
-      const availableModels = mergeProviderModels(
-        providerModels,
-        caps.defaultModel,
-        caps.providers
+      for (const [id, project] of local) {
+        if (pending.has(id) || project.status === 'Building' || before.get(id) !== project) {
+          merged.set(id, project);
+        }
+      }
+      for (const id of new Set([...before.keys(), ...pending.keys()])) {
+        if (!local.has(id)) merged.delete(id);
+      }
+
+      const nextProjects = Array.from(merged.values()).sort(
+        (a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)
       );
-
-      set((s) => ({
-        capabilities: caps,
-        availableModels,
-        projects: normalized,
-        agents,
-        defaultModel: resolveDefaultModel(preferredModel, caps.providers, availableModels),
-        activeProjectId: s.activeProjectId ?? normalized[0]?.id ?? null,
+      persistProjects(nextProjects);
+      set((state) => ({
+        projects: nextProjects,
+        activeProjectId: state.activeProjectId && merged.has(state.activeProjectId)
+          ? state.activeProjectId
+          : nextProjects[0]?.id ?? null,
       }));
     } catch {
-      const cachedProjects = loadFromLocalStorage<ProjectState[]>(LS_PROJECTS_KEY, []);
-      if (cachedProjects.length > 0 && !get().activeProjectId) {
-        set({ activeProjectId: cachedProjects[0].id });
-      }
+      const projects = get().projects;
+      if (projects.length && !get().activeProjectId) set({ activeProjectId: projects[0].id });
+    }
+
+    void get().syncProjects();
+    const [caps, agents, models] = await otherRequests;
+    if (agents.status === 'fulfilled') {
+      saveToLocalStorage(LS_AGENTS_KEY, agents.value);
+      set({ agents: agents.value });
+    }
+    if (caps.status === 'fulfilled') {
+      const capabilities = caps.value;
+      const availableModels = mergeProviderModels(
+        models.status === 'fulfilled' ? models.value : {},
+        capabilities.defaultModel,
+        capabilities.providers
+      );
+      set({
+        capabilities,
+        availableModels,
+        defaultModel: resolveDefaultModel(getPreferredModel(), capabilities.providers, availableModels),
+      });
     }
   },
 
@@ -453,17 +616,13 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 
   deleteProject: async (projectId) => {
     const nextProjects = get().projects.filter((p) => p.id !== projectId);
-    saveToLocalStorage(LS_PROJECTS_KEY, nextProjects);
+    stageProject(nextProjects, projectId);
     set((s) => ({
       projects: nextProjects,
       activeProjectId:
         s.activeProjectId === projectId ? (nextProjects[0]?.id ?? null) : s.activeProjectId,
     }));
-    try {
-      await studioApi.deleteProject(projectId);
-    } catch {
-      // offline tolerance
-    }
+    await get().syncProjects();
   },
 
   saveActiveProject: async () => {
@@ -484,21 +643,15 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
       updatedAt: new Date().toISOString(),
     };
     const nextProjects = projects.map((p) => (p.id === updated.id ? updated : p));
-    saveToLocalStorage(LS_PROJECTS_KEY, nextProjects);
+    stageProject(nextProjects, updated.id);
     set({ projects: nextProjects });
 
-    try {
-      await studioApi.saveProject(updated);
-      get().appendTerminalLine(`\x1b[32m[saved]\x1b[0m Persisted "${updated.name}" (${nextVer.label}).`);
-      get().appendOutputLine(`Saved project "${updated.name}" snapshot (${nextVer.label}).`);
-    } catch {
-      get().appendTerminalLine(`\x1b[33m[offline]\x1b[0m Saved "${updated.name}" to localStorage fallback.`);
-    }
+    await get().syncProjects();
   },
 
   createProjectFromTemplate: async (template) => {
     const now = new Date().toISOString();
-    const id = `proj-${Date.now().toString(36)}`;
+    const id = `proj-${crypto.randomUUID()}`;
     const filesCopy = template.files.map((f) => ({ ...f }));
     const newProject: ProjectState = {
       id,
@@ -527,7 +680,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
     };
 
     const nextProjects = [newProject, ...get().projects];
-    saveToLocalStorage(LS_PROJECTS_KEY, nextProjects);
+    stageProject(nextProjects, newProject.id);
     set({
       projects: nextProjects,
       activeProjectId: id,
@@ -546,16 +699,12 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
     get().appendTerminalLine(`\x1b[36m[template]\x1b[0m Loaded "${template.title}" starter bundle.`);
     get().appendOutputLine(`Initialized workspace from "${template.title}" template.`);
 
-    try {
-      await studioApi.saveProject(newProject);
-    } catch {
-      // offline fallback already persisted
-    }
+    await get().syncProjects();
   },
 
   importProjectFromFiles: async (files, projectName, sourceLabel = 'Local Archive') => {
     const now = new Date().toISOString();
-    const id = `proj-${Date.now().toString(36)}`;
+    const id = `proj-${crypto.randomUUID()}`;
     const projectFiles = toProjectFileArray(files);
 
     let inferredName = projectName.trim() || 'Imported Project';
@@ -606,7 +755,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
     };
 
     const nextProjects = [newProject, ...get().projects];
-    saveToLocalStorage(LS_PROJECTS_KEY, nextProjects);
+    stageProject(nextProjects, newProject.id);
     set({
       projects: nextProjects,
       activeProjectId: id,
@@ -621,11 +770,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
     );
     get().appendOutputLine(`Imported project "${inferredName}" from ${sourceLabel}.`);
 
-    try {
-      await studioApi.saveProject(newProject);
-    } catch {
-      // offline fallback already persisted
-    }
+    await get().syncProjects();
   },
 
   replaceActiveProjectFiles: async (files, sourceLabel = 'GitHub Pull') => {
@@ -656,7 +801,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
     });
 
     if (!updatedProject) return;
-    saveToLocalStorage(LS_PROJECTS_KEY, nextProjects);
+    stageProject(nextProjects, activeProjectId);
     set({
       projects: nextProjects,
       problems: [],
@@ -666,20 +811,17 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
     );
     get().appendOutputLine(`Pulled ${nextFiles.length} files from ${sourceLabel}.`);
 
-    try {
-      await studioApi.saveProject(updatedProject);
-    } catch {
-      // offline fallback already persisted
-    }
+    await get().syncProjects();
   },
 
   addProjectAssets: async (fileList) => {
-    const { projects, activeProjectId } = get();
+    const { activeProjectId } = get();
     if (!activeProjectId) return [];
     const assetMap = await filesFromAssetUploads(fileList, 'public/assets');
     const addedAssets = toProjectFileArray(assetMap);
     if (addedAssets.length === 0) return [];
 
+    const { projects } = get();
     let updatedProject: ProjectState | null = null;
     const nextProjects = projects.map((p) => {
       if (p.id !== activeProjectId) return p;
@@ -704,7 +846,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
     });
 
     if (!updatedProject) return [];
-    saveToLocalStorage(LS_PROJECTS_KEY, nextProjects);
+    stageProject(nextProjects, activeProjectId);
     set({ projects: nextProjects });
 
     for (const asset of addedAssets) {
@@ -717,7 +859,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
       get().appendOutputLine(`Added project asset ${asset.path} -> ${publicUrl}`);
     }
 
-    await studioApi.saveProject(updatedProject).catch(() => {});
+    await get().syncProjects();
     return addedAssets.map((a) => a.path);
   },
 
@@ -751,7 +893,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
         updatedAt: new Date().toISOString(),
       };
     });
-    saveToLocalStorage(LS_PROJECTS_KEY, nextProjects);
+    stageProject(nextProjects, activeProjectId);
     set({ projects: nextProjects });
 
     const timerKey = `${activeProjectId}:${path}`;
@@ -776,7 +918,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
             ? { ...p, versions: [snap, ...existingVersions].slice(0, 25) }
             : p
         );
-        saveToLocalStorage(LS_PROJECTS_KEY, updatedProjects);
+        stageProject(updatedProjects, activeProjectId);
         set({ projects: updatedProjects });
       }, 1200);
       fileEditSnapshotTimers.set(timerKey, timer);
@@ -786,9 +928,11 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
   setActiveProjectModel: (model) => {
     const { projects, activeProjectId } = get();
     if (!activeProjectId) return;
-    const nextProjects = projects.map((p) =>
-      p.id === activeProjectId ? { ...p, model } : p
-    );
+    const active = projects.find((project) => project.id === activeProjectId);
+    if (!active || active.model === model) return;
+    const updated = { ...active, model, updatedAt: new Date().toISOString() };
+    const nextProjects = projects.map((project) => project.id === updated.id ? updated : project);
+    stageProject(nextProjects, updated.id);
     set({ projects: nextProjects });
   },
 
@@ -808,7 +952,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
       updatedAt: new Date().toISOString(),
     };
     const nextProjects = projects.map((p) => (p.id === updated.id ? updated : p));
-    saveToLocalStorage(LS_PROJECTS_KEY, nextProjects);
+    stageProject(nextProjects, updated.id);
     set({ projects: nextProjects });
     get().appendOutputLine(`Created version snapshot "${snap.label}".`);
   },
@@ -837,11 +981,11 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
       updatedAt: new Date().toISOString(),
     };
     const nextProjects = projects.map((p) => (p.id === updated.id ? updated : p));
-    saveToLocalStorage(LS_PROJECTS_KEY, nextProjects);
+    stageProject(nextProjects, updated.id);
     set({ projects: nextProjects, pipelineError: null, problems: [] });
     get().appendTerminalLine(`\x1b[36m[versions]\x1b[0m Restored snapshot "${target.label}".`);
     get().appendOutputLine(`Restored snapshot "${target.label}" (${target.filesCount} files).`);
-    studioApi.saveProject(updated).catch(() => {});
+    void get().syncProjects();
   },
 
   restoreFileSnapshot: (versionId, filePath) => {
@@ -895,18 +1039,18 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
     };
 
     const nextProjects = projects.map((p) => (p.id === updated.id ? updated : p));
-    saveToLocalStorage(LS_PROJECTS_KEY, nextProjects);
+    stageProject(nextProjects, updated.id);
     set({ projects: nextProjects, pipelineError: null, problems: [] });
     get().appendTerminalLine(
       `\x1b[36m[versions]\x1b[0m Reverted ${filePath} to "${target.label}".`
     );
     get().appendOutputLine(`Reverted ${filePath} to "${target.label}".`);
-    studioApi.saveProject(updated).catch(() => {});
+    void get().syncProjects();
   },
 
   generateApp: async (prompt, stack, modelOverride, attachments) => {
     const model = modelOverride || get().defaultModel;
-    const projectId = `proj-${Date.now().toString(36)}`;
+    const projectId = `proj-${crypto.randomUUID()}`;
     const now = new Date().toISOString();
     const cleanAttachments = attachments?.map(({ id, name, kind, mimeType, data }) => ({
       id,
@@ -1013,11 +1157,18 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
         abort.signal
       );
 
+      const currentDraft = get().projects.find((project) => project.id === projectId);
+      if (!currentDraft) return;
+      const initialFiles = new Map(draftProject.files.map((file) => [file.path, file.content]));
+      const editedFiles = currentDraft.files.filter((file) =>
+        initialFiles.get(file.path) !== file.content
+      );
+      const needsSave = localAssetFiles.length > 0 || editedFiles.length > 0 || currentDraft.model !== model;
       let finalCompleted = completed;
-      if (localAssetFiles.length > 0) {
+      if (needsSave) {
         const mergedMap = new Map<string, ProjectFile>(completed.files.map((f) => [f.path, f]));
-        for (const asset of localAssetFiles) {
-          mergedMap.set(asset.path, asset);
+        for (const file of [...localAssetFiles, ...editedFiles]) {
+          mergedMap.set(file.path, file);
         }
         const filesWithAssets = Array.from(mergedMap.values());
         const updatedVersions = (completed.versions ?? []).map((v, idx) =>
@@ -1027,15 +1178,15 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
         );
         finalCompleted = {
           ...completed,
+          model: currentDraft.model,
           files: filesWithAssets,
           versions: updatedVersions,
         };
-        await studioApi.saveProject(finalCompleted).catch(() => {});
       }
 
       set((s) => {
         const nextProjects = s.projects.map((p) => (p.id === projectId ? finalCompleted : p));
-        saveToLocalStorage(LS_PROJECTS_KEY, nextProjects);
+
         return {
           projects: nextProjects,
           isPipelineRunning: false,
@@ -1043,6 +1194,11 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
           pipelineError: finalCompleted.escalated ? 'Patcher escalated after 3 attempts.' : null,
         };
       });
+      if (needsSave) {
+        stageProject(get().projects, projectId, completed);
+      } else {
+        persistProjects(get().projects);
+      }
       get().appendTerminalLine(
         `\x1b[32m[ready]\x1b[0m "${finalCompleted.name}" compiled cleanly (${finalCompleted.files.length} files).`
       );
@@ -1164,38 +1320,22 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
         `v${existingVersions.length + 1} · Refinement`,
         'coder'
       );
-      const prevUsage = active.usage ?? {
-        inputTokens: 0,
-        outputTokens: 0,
-        totalTokens: 0,
-        estimatedCostUsd: 0,
-      };
-      const addIn = Math.round(refinementPrompt.length * 1.4 + 1200);
-      const addOut = Math.round(result.files.reduce((sum, f) => sum + f.content.length / 4, 0));
-      const nextIn = prevUsage.inputTokens + addIn;
-      const nextOut = prevUsage.outputTokens + addOut;
-
       const updated: ProjectState = {
         ...active,
         files: mergedFiles,
         prd: result.prd ?? active.prd,
         logs: [...active.logs, ...result.logs],
         versions: [snap, ...existingVersions].slice(0, 25),
-        usage: {
-          inputTokens: nextIn,
-          outputTokens: nextOut,
-          totalTokens: nextIn + nextOut,
-          estimatedCostUsd: Number((nextIn * 0.00000125 + nextOut * 0.000005).toFixed(4)),
-        },
+        usage: combineProjectUsage(active.usage, result.usage),
         status: result.escalated ? 'Error' : 'Live',
         escalated: result.escalated,
         updatedAt: new Date().toISOString(),
       };
 
       const nextProjects = get().projects.map((p) => (p.id === active.id ? updated : p));
-      saveToLocalStorage(LS_PROJECTS_KEY, nextProjects);
+      stageProject(nextProjects, active.id);
       set({ projects: nextProjects, isPipelineRunning: false, currentAgent: null });
-      await studioApi.saveProject(updated).catch(() => {});
+      await get().syncProjects();
     } catch (err) {
       const aborted = abort.signal.aborted;
       const msg = aborted
@@ -1290,28 +1430,12 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
         `v${existingVersions.length + 1} · Patcher Fix #${result.retryCount}`,
         'patcher'
       );
-      const prevUsage = active.usage ?? {
-        inputTokens: 0,
-        outputTokens: 0,
-        totalTokens: 0,
-        estimatedCostUsd: 0,
-      };
-      const addIn = 1400;
-      const addOut = 650;
-      const nextIn = prevUsage.inputTokens + addIn;
-      const nextOut = prevUsage.outputTokens + addOut;
-
       const updated: ProjectState = {
         ...active,
         files: mergedUpdatedFiles,
         logs: [...active.logs, ...result.logs],
         versions: [snap, ...existingVersions].slice(0, 25),
-        usage: {
-          inputTokens: nextIn,
-          outputTokens: nextOut,
-          totalTokens: nextIn + nextOut,
-          estimatedCostUsd: Number((nextIn * 0.00000125 + nextOut * 0.000005).toFixed(4)),
-        },
+        usage: combineProjectUsage(active.usage, result.usage),
         retryCount: result.retryCount,
         escalated: result.escalated,
         status: result.escalated ? 'Error' : 'Live',
@@ -1319,7 +1443,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
       };
 
       const nextProjects = get().projects.map((p) => (p.id === active.id ? updated : p));
-      saveToLocalStorage(LS_PROJECTS_KEY, nextProjects);
+      stageProject(nextProjects, active.id);
       set({
         projects: nextProjects,
         isPipelineRunning: false,
@@ -1330,7 +1454,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
           : null,
       });
 
-      await studioApi.saveProject(updated).catch(() => {});
+      await get().syncProjects();
       return !result.escalated;
     } catch (err) {
       const aborted = abort.signal.aborted;

@@ -43,7 +43,9 @@ export interface TokenUsage {
   inputTokens: number;
   outputTokens: number;
   totalTokens: number;
-  estimatedCostUsd: number;
+  estimatedCostUsd?: number;
+  source?: 'provider';
+  partial?: boolean;
 }
 
 export interface PrdArtifact {
@@ -92,6 +94,7 @@ export interface ProjectState {
   status: ProjectStatus;
   createdAt: string;
   updatedAt: string;
+  revision?: string;
   prd?: PrdArtifact;
   designSystem?: DesignSystemArtifact;
   architecture?: ArchitectureArtifact;

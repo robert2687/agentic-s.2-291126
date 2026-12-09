@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { lazy, Suspense, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -23,13 +23,13 @@ import {
   Terminal as TerminalIcon,
   X,
 } from 'lucide-react';
+import { formatProjectUsage } from '../lib/projectUsage';
 import type { AgentId, AgentStatus } from '../../shared/types';
 import { cn } from '../lib/utils';
 import { toProjectFiles } from '../services/webcontainer';
 import { useLayoutStore } from '../store/layoutStore';
 import { useLayoutStore as useWorkbenchUiStore } from '../store/useLayoutStore';
 import { useStudioStore } from '../store/useStudioStore';
-import { CodeEditorPanel } from './CodeEditorPanel';
 import { FileVersionHistorySidebar } from './FileVersionHistorySidebar';
 import { GitHubPanel } from './GitHubPanel';
 import { PreviewFrame } from './PreviewFrame';
@@ -39,6 +39,10 @@ import { TestsTab } from './TestsTab';
 import { VersionsTab } from './VersionsTab';
 import { Badge, Button, Modal, Textarea } from './ui/primitives';
 import { Workbench } from './workbench/Workbench';
+
+const CodeEditorPanel = lazy(async () => ({
+  default: (await import('./CodeEditorPanel')).CodeEditorPanel,
+}));
 
 const PIPELINE_STEPS: Array<{ id: AgentId; label: string }> = [
   { id: 'planner', label: 'Planner' },
@@ -75,6 +79,7 @@ export function ActiveSessionView() {
   const outputLines = useStudioStore((s) => s.outputLines);
 
   const saveActiveProject = useStudioStore((s) => s.saveActiveProject);
+  const pendingProjectChanges = useStudioStore((s) => s.pendingProjectChanges);
   const closeActiveProject = useStudioStore((s) => s.closeActiveProject);
   const setActiveProjectModel = useStudioStore((s) => s.setActiveProjectModel);
   const availableModels = useStudioStore((s) => s.availableModels);
@@ -107,7 +112,6 @@ export function ActiveSessionView() {
   const [githubModalOpen, setGithubModalOpen] = useState(false);
   const [selectedAgentForEdit, setSelectedAgentForEdit] = useState<AgentId>('coder');
   const [promptDraft, setPromptDraft] = useState('');
-  const [savedNotice, setSavedNotice] = useState(false);
   const [toolbarError, setToolbarError] = useState<string | null>(null);
 
   const activeProject = useMemo(
@@ -137,11 +141,6 @@ export function ActiveSessionView() {
     setPromptModalOpen(false);
   };
 
-  const handleSaveProject = async () => {
-    await saveActiveProject();
-    setSavedNotice(true);
-    setTimeout(() => setSavedNotice(false), 1800);
-  };
 
   if (!activeProject) {
     return (
@@ -159,12 +158,6 @@ export function ActiveSessionView() {
     );
   }
 
-  const usage = activeProject.usage ?? {
-    inputTokens: 0,
-    outputTokens: 0,
-    totalTokens: 0,
-    estimatedCostUsd: 0,
-  };
 
   const versions = activeProject.versions ?? [];
 
@@ -453,7 +446,11 @@ export function ActiveSessionView() {
 
       <div className="flex-1 flex min-h-0">
         {centerTab === 'preview' && <PreviewFrame project={activeProject} />}
-        {centerTab === 'code' && <CodeEditorPanel files={activeProject.files} />}
+        {centerTab === 'code' && (
+          <Suspense fallback={<p role="status" className="p-4 text-sm">Loading editor…</p>}>
+            <CodeEditorPanel files={activeProject.files} />
+          </Suspense>
+        )}
         {centerTab === 'tests' && <TestsTab project={activeProject} />}
         {centerTab === 'versions' && <VersionsTab project={activeProject} />}
       </div>
@@ -568,8 +565,14 @@ export function ActiveSessionView() {
       </span>
       <span className="hidden sm:inline-flex items-center gap-1 font-mono tabular-nums text-slate-400">
         <Coins className="w-3 h-3 text-slate-500" />
-        {usage.totalTokens.toLocaleString()} tok · ${usage.estimatedCostUsd.toFixed(4)}
+        {formatProjectUsage(activeProject.usage)}
       </span>
+      {activeProject.revision && pendingProjectChanges === 0 && (
+        <span className="hidden sm:inline-flex items-center gap-1 text-slate-400">
+          <CheckCircle2 className="w-3 h-3 text-emerald-500" />
+          Synced
+        </span>
+      )}
       <span className="hidden md:inline-flex items-center gap-1 font-mono tabular-nums text-slate-400">
         <ShieldAlert className="w-3 h-3" />
         Patcher {activeProject.retryCount}/3
@@ -665,9 +668,9 @@ export function ActiveSessionView() {
               GitHub
             </Button>
 
-            <Button variant="secondary" size="sm" onClick={handleSaveProject}>
+            <Button variant="secondary" size="sm" onClick={() => void saveActiveProject()}>
               <Save className="w-3.5 h-3.5" />
-              {savedNotice ? 'Saved' : 'Save'}
+              Save
             </Button>
 
             <Button variant="ghost" size="sm" onClick={closeActiveProject}>

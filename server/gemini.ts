@@ -191,7 +191,7 @@ export interface TextGenerationOptions {
   temperature?: number;
   maxTokens?: number;
   signal?: AbortSignal;
-  onUsage?: (usage: { inputTokens: number; outputTokens: number; totalTokens: number }) => void;
+  onUsage?: (usage: CompletionResult['usage']) => void;
 }
 
 function buildUserPayload(
@@ -255,9 +255,7 @@ export async function generateText(options: TextGenerationOptions): Promise<stri
     result = await completeWith(fallback, request);
   }
 
-  if (options.onUsage && result.usage) {
-    options.onUsage(result.usage);
-  }
+  options.onUsage?.(result.usage);
   return result.text;
 }
 
@@ -282,7 +280,7 @@ export interface StructuredGeminiOptions<T> {
   repair?: (raw: unknown) => { value: unknown; repairs: string[] };
   /** Called with the field paths that were auto-repaired before validation succeeded. */
   onRepair?: (repairs: string[]) => void;
-  onUsage?: (usage: { inputTokens: number; outputTokens: number; totalTokens: number }) => void;
+  onUsage?: (usage: CompletionResult['usage']) => void;
 }
 
 /**
@@ -329,9 +327,7 @@ export async function generateStructuredJson<T>(
         responseSchema: provider === 'gemini' ? options.responseSchema : undefined,
       });
 
-      if (options.onUsage && result.usage) {
-        options.onUsage(result.usage);
-      }
+      options.onUsage?.(result.usage);
 
       const jsonText = extractJsonText(result.text);
 

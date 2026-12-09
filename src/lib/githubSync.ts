@@ -1,3 +1,4 @@
+import { studioFetch, studioStorageKey } from './studioAccount';
 import type { ProjectFiles } from '../services/webcontainer';
 
 export interface FileEntry {
@@ -54,7 +55,7 @@ export interface PushOptions {
   prBody?: string;
 }
 
-const LINK_KEY = 'gh-link';
+const LINK_KEY = studioStorageKey('gh-link');
 const SKIP = /(^|\/)(node_modules|\.git|dist|\.DS_Store)(\/|$)/;
 
 /**
@@ -149,7 +150,7 @@ async function api<T>(
 ): Promise<T> {
   const { tokenOverride, headers: extraHeaders, ...rest } = init;
   const token = (tokenOverride ?? getToken()).trim();
-  const res = await fetch(`/api/github${path}`, {
+  const res = await studioFetch(`/api/github${path}`, {
     ...rest,
     headers: {
       'Content-Type': 'application/json',

@@ -1,17 +1,44 @@
 import fs from 'fs';
 import path from 'path';
+import { randomUUID } from 'node:crypto';
 import type { AgentConfig, AgentId, ProjectState } from '../shared/types.js';
+import { studioAccount } from './access.js';
 import { getDefaultModel, getDefaultModelForAgent } from './gemini.js';
 import { getSupabaseAdmin, hasSupabaseConfig } from './supabase.js';
 
 export { hasSupabaseConfig };
 
 const DATA_DIR = path.resolve(process.cwd(), '.data');
-const STORE_PATH = path.join(DATA_DIR, 'studio.json');
+function storePath() {
+  const account = studioAccount.getStore();
+  return path.join(DATA_DIR, account ? `studio-${account}.json` : 'studio.json');
+}
+
+const ACCOUNT_PROJECT_PREFIX = 'studio-account:';
+
+function remoteProjectId(id: string) {
+  const account = studioAccount.getStore();
+  return account ? `${ACCOUNT_PROJECT_PREFIX}${account}:${id}` : id;
+}
+
+const cloudWrites = new Map<string, Promise<void>>();
+
+function queueCloudWrite(id: string, write: () => Promise<void>) {
+  const key = remoteProjectId(id);
+  const prior = cloudWrites.get(key) ?? Promise.resolve();
+  const next = prior.then(write).catch(() => {
+    // The local data file retains changes while Supabase is unavailable.
+  }).finally(() => {
+    if (cloudWrites.get(key) === next) cloudWrites.delete(key);
+  });
+  cloudWrites.set(key, next);
+  return next;
+}
 
 interface StudioDiskStore {
   projects: ProjectState[];
   agents: AgentConfig[];
+  deletedProjects?: string[];
 }
 
 const LEGACY_DEFAULT_PROMPTS: Partial<Record<AgentId, string>> = {
@@ -597,19 +624,20 @@ export default function App() {
 }
 
 function readDiskStore(): StudioDiskStore {
+  const filename = storePath();
   try {
     if (!fs.existsSync(DATA_DIR)) {
       fs.mkdirSync(DATA_DIR, { recursive: true });
     }
-    if (!fs.existsSync(STORE_PATH)) {
+    if (!fs.existsSync(filename)) {
       const initial: StudioDiskStore = {
         projects: createSeedProjects(),
         agents: getDefaultAgentConfigs(),
       };
-      fs.writeFileSync(STORE_PATH, JSON.stringify(initial, null, 2), 'utf8');
+      fs.writeFileSync(filename, JSON.stringify(initial, null, 2), 'utf8');
       return initial;
     }
-    const raw = fs.readFileSync(STORE_PATH, 'utf8');
+    const raw = fs.readFileSync(filename, 'utf8');
     const parsed = JSON.parse(raw) as Partial<StudioDiskStore>;
     const storedAgents =
       Array.isArray(parsed.agents) && parsed.agents.length === 5 ? parsed.agents : null;
@@ -643,32 +671,31 @@ function readDiskStore(): StudioDiskStore {
     return {
       projects: Array.isArray(parsed.projects) ? parsed.projects : createSeedProjects(),
       agents: storedAgents && !untouchedDefaults ? migratedAgents ?? defaultAgents : defaultAgents,
+      deletedProjects: parsed.deletedProjects,
     };
-  } catch {
-    return {
-      projects: createSeedProjects(),
-      agents: getDefaultAgentConfigs(),
-    };
+  } catch (error) {
+    throw new Error('Could not read the Studio data file', { cause: error });
   }
 }
 
 function writeDiskStore(data: StudioDiskStore): void {
+  const filename = storePath();
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
   }
-  const tmpPath = `${STORE_PATH}.tmp`;
+  const tmpPath = `${filename}.tmp`;
   fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
-  fs.renameSync(tmpPath, STORE_PATH);
+  fs.renameSync(tmpPath, filename);
 }
 
 async function syncProjectToSupabase(project: ProjectState): Promise<void> {
   const supabaseAdmin = getSupabaseAdmin();
   if (!supabaseAdmin) return;
 
-  try {
+  await queueCloudWrite(project.id, async () => {
     await supabaseAdmin.from('agentic_projects').upsert(
       {
-        id: project.id,
+        id: remoteProjectId(project.id),
         name: project.name,
         status: project.status,
         state: project,
@@ -676,20 +703,23 @@ async function syncProjectToSupabase(project: ProjectState): Promise<void> {
       },
       { onConflict: 'id' }
     );
-  } catch {
-    // Non-fatal fallback: local file store remains authoritative
-  }
+  });
 }
 
 async function deleteProjectFromSupabase(id: string): Promise<void> {
   const supabaseAdmin = getSupabaseAdmin();
-  if (!supabaseAdmin) return;
+  if (!supabaseAdmin || (!studioAccount.getStore() && id.startsWith(ACCOUNT_PROJECT_PREFIX))) return;
 
-  try {
-    await supabaseAdmin.from('agentic_projects').delete().eq('id', id);
-  } catch {
-    // Non-fatal fallback
-  }
+  await queueCloudWrite(id, async () => {
+    if (!readDiskStore().deletedProjects?.includes(id)) return;
+    const { error } = await supabaseAdmin.from('agentic_projects').delete().eq('id', remoteProjectId(id));
+    if (error) return;
+    const store = readDiskStore();
+    if (store.deletedProjects?.includes(id)) {
+      store.deletedProjects = store.deletedProjects.filter((deleted) => deleted !== id);
+      writeDiskStore(store);
+    }
+  });
 }
 
 export const studioStore = {
@@ -698,21 +728,23 @@ export const studioStore = {
     if (!supabaseAdmin) return;
 
     try {
-      const { data, error } = await supabaseAdmin
-        .from('agentic_projects')
-        .select('id, state, updated_at')
-        .order('updated_at', { ascending: false })
-        .limit(100);
+      const query = supabaseAdmin.from('agentic_projects').select('id, state, updated_at');
+      const account = studioAccount.getStore();
+      const scoped = account
+        ? query.like('id', `${remoteProjectId('')}%`)
+        : query.not('id', 'like', `${ACCOUNT_PROJECT_PREFIX}%`);
+      const { data, error } = await scoped.order('updated_at', { ascending: false }).limit(100);
 
-      if (error || !Array.isArray(data) || data.length === 0) return;
+      if (error || !Array.isArray(data)) return;
 
       const store = readDiskStore();
+      const deleted = new Set(store.deletedProjects);
       const byId = new Map<string, ProjectState>(store.projects.map((p) => [p.id, p]));
       let changed = false;
 
       for (const row of data) {
         const remote = row?.state as ProjectState | undefined;
-        if (!remote?.id || !remote?.name) continue;
+        if (!remote?.id || !remote?.name || deleted.has(remote.id)) continue;
         const local = byId.get(remote.id);
         if (
           !local ||
@@ -729,6 +761,7 @@ export const studioStore = {
         );
         writeDiskStore(store);
       }
+      await Promise.all([...deleted].map(deleteProjectFromSupabase));
     } catch {
       // Non-fatal fallback when table is absent or unreachable
     }
@@ -745,12 +778,17 @@ export const studioStore = {
   },
 
   async upsertProject(project: ProjectState): Promise<ProjectState> {
+    if (project.id.startsWith(ACCOUNT_PROJECT_PREFIX)) throw new Error('Invalid project ID');
+    project = { ...project, revision: project.revision ?? randomUUID() };
     const store = readDiskStore();
     const idx = store.projects.findIndex((p) => p.id === project.id);
     if (idx >= 0) {
       store.projects[idx] = project;
     } else {
       store.projects.unshift(project);
+    }
+    if (store.deletedProjects?.includes(project.id)) {
+      store.deletedProjects = store.deletedProjects.filter((id) => id !== project.id);
     }
     writeDiskStore(store);
     await syncProjectToSupabase(project);
@@ -762,6 +800,7 @@ export const studioStore = {
     const next = store.projects.filter((p) => p.id !== id);
     if (next.length === store.projects.length) return false;
     store.projects = next;
+    if (hasSupabaseConfig()) store.deletedProjects = [...(store.deletedProjects ?? []), id];
     writeDiskStore(store);
     void deleteProjectFromSupabase(id);
     return true;

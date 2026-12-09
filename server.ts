@@ -1,9 +1,10 @@
 import { config as loadEnv } from 'dotenv';
 import cors from 'cors';
 import express, { type NextFunction, type Request, type Response } from 'express';
-import rateLimit from 'express-rate-limit';
+import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import http from 'http';
 import path from 'path';
+import { readFile } from 'node:fs/promises';
 import { createServer as createViteServer } from 'vite';
 import {
   AgentConfigUpdateSchema,
@@ -23,6 +24,7 @@ import { getDefaultModel, hasGeminiApiKey, hasNvidiaApiKey } from './server/gemi
 import { githubRouter } from './server/github/routes.js';
 import { getProvider, initProviders, listProviderIds } from './server/llm/registry.js';
 import { bundleProjectFiles } from './server/previewBundler.js';
+import { configuredAccounts, requireStudioAccount, studioAccount } from './server/access.js';
 import { hasSupabaseConfig, studioStore } from './server/store.js';
 
 loadEnv({ path: ['.env.development.local', '.env'] });
@@ -44,10 +46,28 @@ function writeSse(res: Response, event: string, data: unknown) {
 }
 
 async function startServer() {
+  const accounts = configuredAccounts(process.env.STUDIO_USERS);
+  const host = process.env.STUDIO_HOST ?? '127.0.0.1';
+  const trustedProxyHops = Number(process.env.STUDIO_TRUST_PROXY ?? 0);
+  if (!Number.isSafeInteger(trustedProxyHops) || trustedProxyHops < 0) {
+    throw new Error('STUDIO_TRUST_PROXY must be a nonnegative integer');
+  }
+  if (accounts.length && !isProduction) {
+    throw new Error('STUDIO_USERS requires the production server (build first, then run start)');
+  }
+  if (!accounts.length && !['127.0.0.1', '::1', 'localhost'].includes(host)) {
+    throw new Error('Set STUDIO_USERS before listening on a non-loopback address');
+  }
   initProviders(process.env, { allowEmpty: true });
-  await studioStore.hydrateFromSupabase();
+  if (accounts.length) {
+    await Promise.all(accounts.map(({ id }) =>
+      studioAccount.run(id, () => studioStore.hydrateFromSupabase())
+    ));
+  } else {
+    await studioStore.hydrateFromSupabase();
+  }
   const app = express();
-  app.set('trust proxy', 1);
+  app.set('trust proxy', trustedProxyHops);
 
   // Security & Cross-Origin Isolation headers (required for SharedArrayBuffer / WebContainers)
   app.use((_req: Request, res: Response, next: NextFunction) => {
@@ -97,7 +117,10 @@ async function startServer() {
     })
   );
 
-  app.use(express.json({ limit: '25mb' })); // push sends the whole project (base64 for images)
+  if (accounts.length) {
+    app.use(rateLimit({ windowMs: 60_000, limit: 100, skipSuccessfulRequests: true }));
+    app.use(requireStudioAccount(accounts));
+  }
 
   // Rate limit API endpoints (stricter limit on LLM pipeline routes to protect API keys & quotas)
   const apiLimiter = rateLimit({
@@ -112,10 +135,12 @@ async function startServer() {
     max: 20,
     standardHeaders: true,
     legacyHeaders: false,
+    keyGenerator: (req) => studioAccount.getStore() ?? ipKeyGenerator(req.ip ?? ''),
     message: { error: 'LLM pipeline rate limit exceeded. Please wait a minute before retrying.' },
   });
   app.use('/api', apiLimiter);
   app.use('/api/pipeline', pipelineLimiter);
+  app.use(express.json({ limit: '25mb' })); // push sends the whole project (base64 for images)
 
   // Health & capabilities (never returns API keys or secrets)
   app.get('/api/health', (_req: Request, res: Response) => {
@@ -148,28 +173,57 @@ async function startServer() {
     res.json({ projects: studioStore.listProjects() });
   });
 
-  app.post('/api/projects', async (req: Request, res: Response) => {
+  app.post('/api/projects', async (req: Request, res: Response, next: NextFunction) => {
     const parsed = ProjectUpsertSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Invalid project payload', details: parsed.error.flatten() });
       return;
     }
-    const saved = await studioStore.upsertProject(parsed.data);
-    res.json({ project: saved });
+    try {
+      const saved = await studioStore.upsertProject({ ...parsed.data, revision: undefined });
+      res.json({ project: saved });
+    } catch (error) {
+      next(error);
+    }
   });
 
-  app.put('/api/projects/:id', async (req: Request, res: Response) => {
+  app.put('/api/projects/:id', async (req: Request, res: Response, next: NextFunction) => {
     const parsed = ProjectUpsertSchema.safeParse({ ...req.body, id: req.params.id });
     if (!parsed.success) {
       res.status(400).json({ error: 'Invalid project payload', details: parsed.error.flatten() });
       return;
     }
-    const saved = await studioStore.upsertProject(parsed.data);
-    res.json({ project: saved });
+    try {
+      const expected = req.get('X-Studio-Base-Revision');
+      if (expected !== undefined) {
+        const current = studioStore.getProject(parsed.data.id);
+        if (parsed.data.revision && current?.revision === parsed.data.revision) {
+          res.json({ project: current });
+          return;
+        }
+        if (expected !== (current?.revision ?? current?.updatedAt ?? '')) {
+          res.status(409).json({ project: current ?? null });
+          return;
+        }
+      }
+      const saved = await studioStore.upsertProject({
+        ...parsed.data,
+        revision: expected === undefined ? undefined : parsed.data.revision,
+      });
+      res.json({ project: saved });
+    } catch (error) {
+      next(error);
+    }
   });
 
   app.delete('/api/projects/:id', (req: Request, res: Response) => {
     const id = String(req.params.id);
+    const expected = req.get('X-Studio-Base-Revision');
+    const current = studioStore.getProject(id);
+    if (current && expected !== undefined && expected !== (current.revision ?? current.updatedAt)) {
+      res.status(409).json({ project: current });
+      return;
+    }
     const deleted = studioStore.deleteProject(id);
     if (!deleted) {
       res.status(404).json({ error: 'Project not found' });
@@ -318,6 +372,22 @@ async function startServer() {
   });
 
   app.use('/api/github', githubRouter);
+  app.use('/api', (_req: Request, res: Response) => {
+    res.status(404).json({ error: 'API route not found' });
+  });
+  app.use('/api', (error: unknown, _req: Request, res: Response, next: NextFunction) => {
+    if (res.headersSent) {
+      next(error);
+      return;
+    }
+    const status = (error as { status?: number } | null)?.status;
+    if (status === 400 || status === 413) {
+      res.status(status).json({ error: status === 413 ? 'Request too large' : 'Invalid request body' });
+      return;
+    }
+    console.error('Studio API request failed:', error);
+    res.status(500).json({ error: 'Studio could not complete this request' });
+  });
 
   const httpServer = http.createServer(app);
 
@@ -408,13 +478,19 @@ export class ErrorOverlay extends HTMLElement {}
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (_req: Request, res: Response) => {
-      res.sendFile(path.join(distDir, 'index.html'));
-    });
+    const indexHtml = await readFile(path.join(distDir, 'index.html'), 'utf8');
+    const sendIndex = (_req: Request, res: Response) => {
+      res.type('html').send(indexHtml.replace(
+        'data-studio-account=""',
+        `data-studio-account="${studioAccount.getStore() ?? ''}"`
+      ));
+    };
+    app.get(['/index.html', '/'], sendIndex);
+    app.use(express.static(distDir, { index: false }));
+    app.get('*', sendIndex);
   }
 
-  httpServer.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, host, () => {
     console.log(`Agentic Studio server listening on http://localhost:${PORT}`);
   });
 }

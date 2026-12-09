@@ -10,6 +10,7 @@ import {
   Sparkles,
   Terminal,
 } from 'lucide-react';
+import { formatProjectUsage } from '../lib/projectUsage';
 import type { ProjectState } from '../../shared/types';
 import { cn } from '../lib/utils';
 import { useLayoutStore } from '../store/layoutStore';
@@ -42,13 +43,6 @@ export function StatusBar({
   const setShortcutsModalOpen = useWorkbenchUiStore((s) => s.setShortcutsModalOpen);
 
   if (zenMode) return null;
-
-  const usage = project.usage ?? {
-    inputTokens: 0,
-    outputTokens: 0,
-    totalTokens: 0,
-    estimatedCostUsd: 0,
-  };
 
   const runLabel = isPipelineRunning
     ? 'Building'
@@ -92,11 +86,13 @@ export function StatusBar({
 
         <div
           className="hidden sm:inline-flex items-center gap-1.5 text-slate-400 font-mono tabular-nums whitespace-nowrap shrink-0"
-          title={`Input: ${usage.inputTokens.toLocaleString()} · Output: ${usage.outputTokens.toLocaleString()}`}
+          title={project.usage?.source === 'provider'
+            ? `Reported input: ${project.usage.inputTokens.toLocaleString()} · Reported output: ${project.usage.outputTokens.toLocaleString()}`
+            : undefined}
         >
           <Coins className="w-3 h-3 text-slate-500" />
           <span>
-            {usage.totalTokens.toLocaleString()} tok · ${usage.estimatedCostUsd.toFixed(4)}
+            {formatProjectUsage(project.usage)}
           </span>
         </div>
 

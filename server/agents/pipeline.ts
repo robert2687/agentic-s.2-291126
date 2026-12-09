@@ -21,6 +21,7 @@ import type {
   PrdArtifact,
   ProjectFile,
   ProjectState,
+  TokenUsage,
 } from '../../shared/types.js';
 import { AUTO_MODEL_ID } from '../../shared/types.js';
 import {
@@ -186,11 +187,33 @@ const PipelineAnnotation = Annotation.Root({
 
 type PipelineState = typeof PipelineAnnotation.State;
 
+function trackUsage() {
+  const usage: TokenUsage = {
+    inputTokens: 0,
+    outputTokens: 0,
+    totalTokens: 0,
+    source: 'provider',
+  };
+  return {
+    usage,
+    onUsage(reported?: Pick<TokenUsage, 'inputTokens' | 'outputTokens' | 'totalTokens'>) {
+      if (!reported) {
+        usage.partial = true;
+        return;
+      }
+      usage.inputTokens += reported.inputTokens;
+      usage.outputTokens += reported.outputTokens;
+      usage.totalTokens += reported.totalTokens;
+    },
+  };
+}
+
 function createGraphNodes(
   emit: EventEmitterFn,
   overrides?: Record<string, { systemPrompt?: string; model?: string; temperature?: number }>,
   signal?: AbortSignal,
-  autoFallbacks = new Map<string, string>()
+  autoFallbacks = new Map<string, string>(),
+  onUsage?: ReturnType<typeof trackUsage>['onUsage']
 ) {
   const recordEvent = (state: PipelineState, event: AgentEvent): AgentEvent[] => {
     emit(event);
@@ -218,6 +241,7 @@ function createGraphNodes(
 
     try {
       const prd = await generateStructuredJson({
+        onUsage,
         model: cfg.model,
         systemInstruction: cfg.systemPrompt,
         attachments: state.attachments,
@@ -285,6 +309,7 @@ function createGraphNodes(
 
     try {
       const designSystem = await generateStructuredJson({
+        onUsage,
         model: cfg.model,
         systemInstruction: cfg.systemPrompt,
         attachments: state.attachments?.filter((a) => a.kind === 'image'),
@@ -379,6 +404,7 @@ function createGraphNodes(
 
     try {
       const architecture = await generateStructuredJson({
+        onUsage,
         model: cfg.model,
         systemInstruction: cfg.systemPrompt,
         temperature: cfg.temperature,
@@ -483,6 +509,7 @@ STRICT RULES:
       let parsedMap: Record<string, string> = {};
       for (let attempt = 1; attempt <= 2 && !parsedMap['src/App.tsx'] && !parsedMap['src/App.jsx']; attempt++) {
         const raw = await generateText({
+          onUsage,
           model: cfg.model,
           systemInstruction: coderSystem,
           prompt: coderPrompt,
@@ -501,6 +528,7 @@ STRICT RULES:
       if (!parsedMap['src/App.tsx'] && !parsedMap['src/App.jsx']) {
         // Fallback to structured JSON output if model returned JSON instead of <<<FILE: ...>>> blocks
         const output = await generateStructuredJson({
+          onUsage,
           model: cfg.model,
           systemInstruction: cfg.systemPrompt,
           attachments: state.attachments,
@@ -634,6 +662,7 @@ STRICT RULES:
 
       try {
         const patchOut = await generateStructuredJson({
+          onUsage,
           model: cfg.model,
           systemInstruction: cfg.systemPrompt,
           temperature: cfg.temperature,
@@ -694,6 +723,7 @@ Return minimal, exact search/replace patches where "search" matches an exact sub
       if (changedPaths.length === 0) {
         const allowedList = ['react', 'react-dom', ...Object.keys(ALLOWED_DEPS)].join(', ');
         const rawPatched = await generateText({
+          onUsage,
           model: cfg.model,
           systemInstruction: `You fix runtime and build errors in a React + Vite + Tailwind project.
 You get the error log and the current files. Find the root cause and output ONLY the files that must change, COMPLETE (not diffs), in this exact format:
@@ -792,7 +822,8 @@ export async function runGenerationPipeline(params: {
 }): Promise<ProjectState> {
   const projectId = params.projectId || `proj-${crypto.randomUUID().slice(0, 8)}`;
   const model = params.model?.trim() || getDefaultModel();
-  const nodes = createGraphNodes(params.onEvent, params.agentOverrides, params.signal);
+  const { usage, onUsage } = trackUsage();
+  const nodes = createGraphNodes(params.onEvent, params.agentOverrides, params.signal, undefined, onUsage);
 
   const graph = new StateGraph(PipelineAnnotation)
     .addNode('planner', nodes.plannerNode)
@@ -870,27 +901,14 @@ export async function runGenerationPipeline(params: {
         files: finalState.files.map((f) => ({ ...f })),
       },
     ],
-    usage: {
-      inputTokens: Math.round(params.prompt.length * 1.4 + 2400),
-      outputTokens: Math.round(
-        finalState.files.reduce((sum, f) => sum + f.content.length / 4, 0) + 900
-      ),
-      totalTokens: 0,
-      estimatedCostUsd: 0,
-    },
+    usage,
     retryCount: finalState.retryCount,
     escalated,
   };
 
-  if (project.usage) {
-    project.usage.totalTokens = project.usage.inputTokens + project.usage.outputTokens;
-    project.usage.estimatedCostUsd = Number(
-      ((project.usage.inputTokens * 0.00000125) + (project.usage.outputTokens * 0.000005)).toFixed(4)
-    );
-  }
-
-  await studioStore.upsertProject(project);
-  return project;
+  if (params.signal?.aborted) throw params.signal.reason;
+  if (studioStore.getProject(project.id)) throw new Error('A project already uses this ID');
+  return studioStore.upsertProject(project);
 }
 
 /**
@@ -905,9 +923,10 @@ export async function runRefinementPipeline(params: {
   attachments?: AttachmentPayload[];
   signal?: AbortSignal;
   onEvent: EventEmitterFn;
-}): Promise<{ files: ProjectFile[]; prd?: PrdArtifact; logs: AgentEvent[]; escalated: boolean }> {
+}): Promise<{ files: ProjectFile[]; prd?: PrdArtifact; logs: AgentEvent[]; escalated: boolean; usage: TokenUsage }> {
   const model = params.model?.trim() || getDefaultModel();
   const autoFallbacks = new Map<string, string>();
+  const { usage, onUsage } = trackUsage();
   const plannerCfg = getAgentConfig('planner', undefined, model, autoFallbacks);
   const logs: AgentEvent[] = [];
 
@@ -919,6 +938,7 @@ export async function runRefinementPipeline(params: {
   emit(makeEvent('planner', 'running', `Refining requirements: "${params.refinementPrompt}"`));
 
   const updatedPrd = await generateStructuredJson({
+    onUsage,
     model: plannerCfg.model,
     systemInstruction: plannerCfg.systemPrompt,
     attachments: params.attachments,
@@ -971,6 +991,7 @@ No markdown fences, no prose outside file blocks.`;
     .join('\n\n');
 
   const rawRefined = await generateText({
+    onUsage,
     model: coderCfg.model,
     systemInstruction: refineSystem,
     attachments: params.attachments,
@@ -1018,6 +1039,7 @@ Keep imports restricted to react, react-dom, lucide-react, clsx, tailwind-merge,
     nextFiles = Array.from(fileMap.values());
   } else {
     const codeOut = await generateStructuredJson({
+      onUsage,
       model: coderCfg.model,
       systemInstruction: coderCfg.systemPrompt,
       attachments: params.attachments,
@@ -1074,7 +1096,7 @@ Keep imports restricted to react, react-dom, lucide-react, clsx, tailwind-merge,
   // Verify bundle and auto-heal via Patcher if needed
   const bundle = await bundleProjectFiles(nextFiles);
   if (bundle.ok) {
-    return { files: nextFiles, prd: updatedPrd, logs, escalated: false };
+    return { files: nextFiles, prd: updatedPrd, logs, escalated: false, usage };
   }
 
   const patchOutcome = await runPatcherPipeline({
@@ -1084,6 +1106,7 @@ Keep imports restricted to react, react-dom, lucide-react, clsx, tailwind-merge,
     retryCount: 0,
     model,
     autoFallbacks,
+    onUsage,
     signal: params.signal,
     onEvent: emit,
   });
@@ -1093,6 +1116,7 @@ Keep imports restricted to react, react-dom, lucide-react, clsx, tailwind-merge,
     prd: updatedPrd,
     logs,
     escalated: patchOutcome.escalated,
+    usage,
   };
 }
 
@@ -1108,15 +1132,21 @@ export async function runPatcherPipeline(params: {
   retryCount?: number;
   model?: string;
   autoFallbacks?: Map<string, string>;
+  onUsage?: ReturnType<typeof trackUsage>['onUsage'];
   signal?: AbortSignal;
   onEvent: EventEmitterFn;
-}): Promise<PatchResult & { retryCount: number; escalated: boolean; logs: AgentEvent[] }> {
+}): Promise<PatchResult & { retryCount: number; escalated: boolean; logs: AgentEvent[]; usage: TokenUsage }> {
   const model = params.model?.trim() || getDefaultModel();
+  const tracker = trackUsage();
   const nodes = createGraphNodes(
     params.onEvent,
     undefined,
     params.signal,
-    params.autoFallbacks
+    params.autoFallbacks,
+    (reported) => {
+      tracker.onUsage(reported);
+      params.onUsage?.(reported);
+    }
   );
 
   const patchGraph = new StateGraph(PipelineAnnotation)
@@ -1172,5 +1202,6 @@ export async function runPatcherPipeline(params: {
     retryCount: finalState.retryCount,
     escalated,
     logs: finalState.logs,
+    usage: tracker.usage,
   };
 }

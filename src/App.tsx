@@ -1,6 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Analytics } from '@vercel/analytics/react';
-import { ActiveSessionView } from './components/ActiveSessionView';
 import { ActivityBar } from './components/ActivityBar';
 import { AgentsView } from './components/AgentsView';
 import { CommandPalette } from './components/CommandPalette';
@@ -16,6 +15,10 @@ import { useLayoutStore as usePanelLayoutStore } from './store/layoutStore';
 import { useLayoutStore } from './store/useLayoutStore';
 import { useStudioStore } from './store/useStudioStore';
 
+const ActiveSessionView = lazy(async () => ({
+  default: (await import('./components/ActiveSessionView')).ActiveSessionView,
+}));
+
 export default function App() {
   const activeNav = useStudioStore((s) => s.activeNav);
   const setActiveNav = useStudioStore((s) => s.setActiveNav);
@@ -23,6 +26,11 @@ export default function App() {
   const compatModalDismissed = useStudioStore((s) => s.compatModalDismissed);
   const dismissCompatModal = useStudioStore((s) => s.dismissCompatModal);
   const hydrate = useStudioStore((s) => s.hydrate);
+  const pendingProjects = useStudioStore((s) => s.pendingProjectChanges);
+  const cacheFailed = useStudioStore((s) => s.projectCacheFailed);
+  const syncNotice = useStudioStore((s) => s.projectSyncNotice);
+  const dismissSyncNotice = useStudioStore((s) => s.dismissProjectSyncNotice);
+  const syncProjects = useStudioStore((s) => s.syncProjects);
 
   const [forceCompatOpen, setForceCompatOpen] = useState(false);
   const chordActiveRef = useRef(false);
@@ -30,7 +38,14 @@ export default function App() {
 
   useEffect(() => {
     void hydrate();
-  }, [hydrate]);
+    const retry = () => void syncProjects();
+    window.addEventListener('online', retry);
+    window.addEventListener('focus', retry);
+    return () => {
+      window.removeEventListener('online', retry);
+      window.removeEventListener('focus', retry);
+    };
+  }, [hydrate, syncProjects]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
@@ -46,9 +61,10 @@ export default function App() {
     };
 
     const ensureSessionThen = (fn: () => void) => {
-      if (useStudioStore.getState().activeNav !== 'session') {
+      const { activeNav, activeProjectId } = useStudioStore.getState();
+      if (activeProjectId && activeNav !== 'session') {
         setActiveNav('session');
-        setTimeout(fn, 30);
+        fn();
       }
     };
 
@@ -148,23 +164,49 @@ export default function App() {
     <div className="h-screen flex overflow-hidden bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
       <ActivityBar />
 
-      <main
-        className={
-          activeNav === 'session'
-            ? 'flex-1 min-w-0 h-full overflow-hidden'
-            : 'flex-1 min-w-0 h-full overflow-y-auto'
-        }
-      >
-        {activeNav === 'home' && <HomeView />}
-        {activeNav === 'projects' && <ProjectsView />}
-        {activeNav === 'session' && <ActiveSessionView />}
-        {activeNav === 'templates' && <TemplatesView />}
-        {activeNav === 'knowledge' && <KnowledgeBaseView />}
-        {activeNav === 'agents' && <AgentsView />}
-        {activeNav === 'settings' && (
-          <SettingsView onOpenCompatCheck={() => setForceCompatOpen(true)} />
+      <div className="flex flex-1 min-w-0 flex-col overflow-hidden">
+        {(pendingProjects > 0 || cacheFailed || syncNotice) && (
+          <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-sm">
+            <span role="status">
+              {cacheFailed
+                ? (pendingProjects > 0
+                  ? 'Changes are in memory. Keep this tab open until they sync or export a copy.'
+                  : 'Offline storage is unavailable.')
+                : pendingProjects > 0 ? 'Changes saved on this device. Sync pending.' : ''}
+              {syncNotice && <span className="ml-1">{syncNotice}</span>}
+            </span>
+            {pendingProjects > 0 && (
+              <button type="button" className="underline" onClick={() => void syncProjects()}>
+                Retry sync
+              </button>
+            )}
+            {syncNotice && (
+              <button type="button" className="underline" onClick={dismissSyncNotice}>Dismiss</button>
+            )}
+          </div>
         )}
-      </main>
+        <main
+          className={
+            activeNav === 'session'
+              ? 'flex-1 min-w-0 min-h-0 overflow-hidden'
+              : 'flex-1 min-w-0 min-h-0 overflow-y-auto'
+          }
+        >
+          {activeNav === 'home' && <HomeView />}
+          {activeNav === 'projects' && <ProjectsView />}
+          {activeNav === 'session' && (
+            <Suspense fallback={<p role="status" className="p-6 text-sm">Loading workbench…</p>}>
+              <ActiveSessionView />
+            </Suspense>
+          )}
+          {activeNav === 'templates' && <TemplatesView />}
+          {activeNav === 'knowledge' && <KnowledgeBaseView />}
+          {activeNav === 'agents' && <AgentsView />}
+          {activeNav === 'settings' && (
+            <SettingsView onOpenCompatCheck={() => setForceCompatOpen(true)} />
+          )}
+        </main>
+      </div>
 
       <CommandPalette />
       <KeyboardShortcutsModal />

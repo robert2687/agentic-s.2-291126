@@ -1,3 +1,4 @@
+import { studioFetch } from '../lib/studioAccount';
 import type {
   AgentConfig,
   AgentEvent,
@@ -9,7 +10,18 @@ import type {
   ProjectFile,
   ProjectState,
   ServerCapabilities,
+  TokenUsage,
 } from '../../shared/types';
+
+export class ProjectConflict extends Error {
+  constructor(readonly project: ProjectState | null) {
+    super('Project changed on the server');
+  }
+}
+
+function projectPrecondition(revision: string | null) {
+  return { 'X-Studio-Base-Revision': revision ?? '' };
+}
 
 async function parseSseStream<TComplete>(
   response: Response,
@@ -84,42 +96,47 @@ async function parseSseStream<TComplete>(
 
 export const studioApi = {
   async getCapabilities(): Promise<ServerCapabilities> {
-    const res = await fetch('/api/health');
+    const res = await studioFetch('/api/health');
     if (!res.ok) throw new Error('Failed to fetch server health');
     return res.json();
   },
 
   async listModels(): Promise<Record<string, string[]>> {
-    const res = await fetch('/api/models');
+    const res = await studioFetch('/api/models');
     if (!res.ok) throw new Error('Failed to load available models');
     return res.json();
   },
 
   async listProjects(): Promise<ProjectState[]> {
-    const res = await fetch('/api/projects');
+    const res = await studioFetch('/api/projects');
     if (!res.ok) throw new Error('Failed to load projects');
     const data = (await res.json()) as { projects: ProjectState[] };
     return data.projects;
   },
 
-  async saveProject(project: ProjectState): Promise<ProjectState> {
-    const res = await fetch(`/api/projects/${encodeURIComponent(project.id)}`, {
+  async saveProject(project: ProjectState, revision: string | null): Promise<ProjectState> {
+    const res = await studioFetch(`/api/projects/${encodeURIComponent(project.id)}`, {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...projectPrecondition(revision) },
       body: JSON.stringify(project),
     });
-    if (!res.ok) throw new Error('Failed to save project');
+    if (res.status === 409) throw new ProjectConflict((await res.json()).project);
+    if (!res.ok) throw new Error(`Save failed (HTTP ${res.status})`);
     const data = (await res.json()) as { project: ProjectState };
     return data.project;
   },
 
-  async deleteProject(id: string): Promise<void> {
-    const res = await fetch(`/api/projects/${encodeURIComponent(id)}`, { method: 'DELETE' });
-    if (!res.ok) throw new Error('Failed to delete project');
+  async deleteProject(id: string, revision: string | null): Promise<void> {
+    const res = await studioFetch(`/api/projects/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: projectPrecondition(revision),
+    });
+    if (res.status === 409) throw new ProjectConflict((await res.json()).project);
+    if (!res.ok && res.status !== 404) throw new Error(`Delete failed (HTTP ${res.status})`);
   },
 
   async listAgents(): Promise<AgentConfig[]> {
-    const res = await fetch('/api/agents');
+    const res = await studioFetch('/api/agents');
     if (!res.ok) throw new Error('Failed to load agents');
     const data = (await res.json()) as { agents: AgentConfig[] };
     return data.agents;
@@ -129,7 +146,7 @@ export const studioApi = {
     id: AgentId,
     updates: Pick<AgentConfig, 'systemPrompt' | 'model' | 'temperature'>
   ): Promise<AgentConfig> {
-    const res = await fetch(`/api/agents/${encodeURIComponent(id)}`, {
+    const res = await studioFetch(`/api/agents/${encodeURIComponent(id)}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(updates),
@@ -140,14 +157,14 @@ export const studioApi = {
   },
 
   async resetAgents(): Promise<AgentConfig[]> {
-    const res = await fetch('/api/agents/reset', { method: 'POST' });
+    const res = await studioFetch('/api/agents/reset', { method: 'POST' });
     if (!res.ok) throw new Error('Failed to reset agent configurations');
     const data = (await res.json()) as { agents: AgentConfig[] };
     return data.agents;
   },
 
   async bundlePreview(files: ProjectFile[]): Promise<BundleResponse> {
-    const res = await fetch('/api/preview/bundle', {
+    const res = await studioFetch('/api/preview/bundle', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ files }),
@@ -170,7 +187,7 @@ export const studioApi = {
     onEvent: (event: AgentEvent) => void,
     signal?: AbortSignal
   ): Promise<ProjectState> {
-    const res = await fetch('/api/pipeline/generate', {
+    const res = await studioFetch('/api/pipeline/generate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -191,8 +208,8 @@ export const studioApi = {
     },
     onEvent: (event: AgentEvent) => void,
     signal?: AbortSignal
-  ): Promise<{ files: ProjectFile[]; prd?: PrdArtifact; logs: AgentEvent[]; escalated: boolean }> {
-    const res = await fetch('/api/pipeline/refine', {
+  ): Promise<{ files: ProjectFile[]; prd?: PrdArtifact; logs: AgentEvent[]; escalated: boolean; usage?: TokenUsage }> {
+    const res = await studioFetch('/api/pipeline/refine', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -212,8 +229,8 @@ export const studioApi = {
     },
     onEvent: (event: AgentEvent) => void,
     signal?: AbortSignal
-  ): Promise<PatchResult & { retryCount: number; escalated: boolean; logs: AgentEvent[] }> {
-    const res = await fetch('/api/pipeline/patch', {
+  ): Promise<PatchResult & { retryCount: number; escalated: boolean; logs: AgentEvent[]; usage?: TokenUsage }> {
+    const res = await studioFetch('/api/pipeline/patch', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),

@@ -10,9 +10,19 @@ export type WorkbenchCommandEvent =
   | { type: 'reset-layout' };
 
 const EVENT_NAME = 'agentic-studio:workbench-command';
+let hasWorkbench = false;
+const pendingCommands: WorkbenchCommandEvent[] = [];
+
+export function clearPendingWorkbenchCommands() {
+  pendingCommands.length = 0;
+}
 
 export function dispatchWorkbenchCommand(detail: WorkbenchCommandEvent): void {
   if (typeof window === 'undefined') return;
+  if (!hasWorkbench) {
+    pendingCommands.push(detail);
+    return;
+  }
   window.dispatchEvent(new CustomEvent<WorkbenchCommandEvent>(EVENT_NAME, { detail }));
 }
 
@@ -27,7 +37,12 @@ export function subscribeWorkbenchCommand(
     }
   };
   window.addEventListener(EVENT_NAME, listener);
-  return () => window.removeEventListener(EVENT_NAME, listener);
+  hasWorkbench = true;
+  for (const command of pendingCommands.splice(0)) handler(command);
+  return () => {
+    hasWorkbench = false;
+    window.removeEventListener(EVENT_NAME, listener);
+  };
 }
 
 export function isMacOS(): boolean {

@@ -419,8 +419,13 @@ const AttachmentsListSchema = z
   .refine((a) => a.filter((x) => x.kind === 'image').length <= 4, 'Max 4 images')
   .refine((a) => a.filter((x) => x.kind === 'text').length <= 4, 'Max 4 text files');
 
+const ProjectIdSchema = z.string().min(1).refine(
+  (id) => !id.startsWith('studio-account:'),
+  'Reserved project ID'
+);
+
 export const GenerateRequestSchema = z.object({
-  projectId: z.string().optional(),
+  projectId: ProjectIdSchema.optional(),
   prompt: z.string().min(4, 'Prompt must be at least 4 characters').max(8000),
   stack: z.array(z.string()).min(1).max(10),
   model: z.string().min(1).max(120).optional(),
@@ -478,11 +483,13 @@ export const TokenUsageSchema = z.object({
   inputTokens: z.number().int().min(0),
   outputTokens: z.number().int().min(0),
   totalTokens: z.number().int().min(0),
-  estimatedCostUsd: z.number().min(0),
+  estimatedCostUsd: z.number().min(0).optional(),
+  source: z.literal('provider').optional(),
+  partial: z.boolean().optional(),
 });
 
 export const ProjectUpsertSchema = z.object({
-  id: z.string().min(1),
+  id: ProjectIdSchema,
   name: z.string().min(1).max(160),
   description: z.string().max(1000),
   prompt: z.string().max(8000),
@@ -491,6 +498,7 @@ export const ProjectUpsertSchema = z.object({
   status: z.enum(['Ready', 'Building', 'Live', 'Error']),
   createdAt: z.string(),
   updatedAt: z.string(),
+  revision: z.string().uuid().optional(),
   prd: PrdArtifactSchema.optional(),
   designSystem: DesignSystemArtifactSchema.optional(),
   architecture: ArchitectureArtifactSchema.optional(),
