@@ -267,7 +267,7 @@ export function AIProviderManager() {
             type="checkbox"
             checked={preferences.freeOnly}
             onChange={(event) => void updatePreferences({ ...preferences, freeOnly: event.target.checked })}
-            className="h-4 w-4 accent-emerald-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500"
+            className="h-4 w-4 accent-emerald-600 focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500"
           />
           {preferences.freeOnly ? 'Enabled' : 'Allow paid models'}
         </label>
@@ -288,7 +288,7 @@ export function AIProviderManager() {
           ['analytics', 'Usage & health'],
         ] as const).map(([id, label]) => (
           <button key={id} type="button" role="tab" aria-selected={view === id} onClick={() => setView(id)}
-            className={`border-b-2 px-3 py-2 text-sm font-medium whitespace-nowrap focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500 ${view === id ? 'border-blue-500 text-blue-600 dark:text-blue-400' : 'border-transparent text-slate-500 hover:text-slate-900 dark:hover:text-slate-200'}`}>
+            className={`border-b-2 px-3 py-2 text-sm font-medium whitespace-nowrap focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-blue-500 ${view === id ? 'border-blue-500 text-blue-600 dark:text-blue-400' : 'border-transparent text-slate-500 hover:text-slate-900 dark:hover:text-slate-200'}`}>
             {label}
           </button>
         ))}
@@ -355,7 +355,7 @@ export function AIProviderManager() {
                 <label className="flex items-start gap-2 text-xs text-slate-700 dark:text-slate-300">
                   <input type="checkbox" checked={draft.allowProjectData}
                     onChange={(event) => setDraft({ ...draft, allowProjectData: event.target.checked })}
-                    className="mt-0.5 h-4 w-4 accent-blue-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500" />
+                    className="mt-0.5 h-4 w-4 accent-blue-600 focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-blue-500" />
                   <span>Authorize this hosted provider to receive project prompts, source files, and context for generation.</span>
                 </label>
               )}
@@ -440,7 +440,7 @@ export function AIProviderManager() {
             </Card>
           ) : (
             <div className="overflow-x-auto border-y border-slate-200 dark:border-slate-800">
-              <table className="w-full min-w-[820px] border-collapse text-left text-xs">
+              <table className="w-full min-w-205 border-collapse text-left text-xs">
                 <thead className="text-[11px] uppercase tracking-wide text-slate-500 dark:text-slate-400">
                   <tr>{['Model', 'Provider', 'Cost status', 'Context', 'Capabilities', 'Price / 1M tokens'].map((heading) => <th key={heading} className="py-2 pr-4 font-medium">{heading}</th>)}</tr>
                 </thead>
@@ -520,7 +520,7 @@ export function AIProviderManager() {
                 ].map(([label, value]) => <div key={label}><dt className="text-xs text-slate-500 dark:text-slate-400">{label}</dt><dd className="mt-1 text-base font-semibold tabular-nums">{value}</dd></div>)}
               </dl>
               <div className="overflow-x-auto border-y border-slate-200 dark:border-slate-800">
-                <table className="w-full min-w-[700px] text-left text-xs">
+                <table className="w-full min-w-175 text-left text-xs">
                   <thead className="text-[11px] uppercase tracking-wide text-slate-500 dark:text-slate-400"><tr>{['Provider', 'Requests', 'Success / fail', '429s', 'Fallbacks', 'Avg. response', 'Actual / estimated'].map((label) => <th key={label} className="py-2 pr-4 font-medium">{label}</th>)}</tr></thead>
                   <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                     {analytics.providers.map((provider) => <tr key={provider.providerId}>
