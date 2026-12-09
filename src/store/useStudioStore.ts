@@ -205,6 +205,7 @@ interface StudioStore {
   sidebarCollapsed: boolean;
   theme: 'dark' | 'light';
   defaultModel: string;
+  freeOnlyMode: boolean;
   availableModels: Array<{ id: string; label: string }>;
   capabilities: ServerCapabilities | null;
 
@@ -228,6 +229,7 @@ interface StudioStore {
   toggleSidebar: () => void;
   setTheme: (theme: 'dark' | 'light') => void;
   setDefaultModel: (model: string) => void;
+  setFreeOnlyMode: (enabled: boolean) => void;
   setTerminalVisible: (visible: boolean) => void;
   appendTerminalLine: (line: string) => void;
   appendOutputLine: (line: string) => void;
@@ -336,6 +338,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
   sidebarCollapsed: false,
   theme: readPreference(LS_THEME_KEY) === 'light' ? 'light' : 'dark',
   defaultModel: getPreferredModel(),
+  freeOnlyMode: true,
   availableModels: AVAILABLE_MODELS,
   capabilities: null,
 
@@ -388,6 +391,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
     }
     set({ defaultModel: model });
   },
+  setFreeOnlyMode: (enabled) => set({ freeOnlyMode: enabled }),
 
   setTerminalVisible: (visible) => set({ terminalVisible: visible }),
 
@@ -508,6 +512,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
       studioApi.getCapabilities(),
       studioApi.listAgents(),
       studioApi.listModels(),
+      studioApi.getAIProviderPreferences(),
     ] as const);
 
     try {
@@ -561,7 +566,8 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
     }
 
     void get().syncProjects();
-    const [caps, agents, models] = await otherRequests;
+    const [caps, agents, models, preferences] = await otherRequests;
+    if (preferences.status === 'fulfilled') set({ freeOnlyMode: preferences.value.freeOnly });
     if (agents.status === 'fulfilled') {
       saveToLocalStorage(LS_AGENTS_KEY, agents.value);
       set({ agents: agents.value });
@@ -1036,6 +1042,10 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
   },
 
   generateApp: async (prompt, stack, modelOverride, attachments, qualityMode = 'professional') => {
+    const freeOnlyMode = get().freeOnlyMode;
+    if (!freeOnlyMode && typeof window !== 'undefined' && !window.confirm(
+      'This run may send project content to paid or price-unverified models and may incur charges across multiple agent requests. Continue?'
+    )) return;
     const model = modelOverride || get().defaultModel;
     const projectId = `proj-${crypto.randomUUID()}`;
     const now = new Date().toISOString();
@@ -1122,6 +1132,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
           projectId,
           prompt: effectivePrompt,
           stack,
+          costConsent: !freeOnlyMode,
           model,
           qualityMode,
           attachments: cleanAttachments,
@@ -1229,6 +1240,10 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
   },
 
   refineActiveApp: async (refinementPrompt, attachments) => {
+    const freeOnlyMode = get().freeOnlyMode;
+    if (!freeOnlyMode && typeof window !== 'undefined' && !window.confirm(
+      'This refinement may use paid or price-unverified models and may incur charges. Continue?'
+    )) return;
     const { projects, activeProjectId, isPipelineRunning } = get();
     if (isPipelineRunning || !activeProjectId) return;
     const active = projects.find((p) => p.id === activeProjectId);
@@ -1285,6 +1300,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
         {
           projectId: active.id,
           refinementPrompt: effectiveRefinePrompt,
+          costConsent: !freeOnlyMode,
           model: active.model,
           qualityMode: active.quality?.mode,
           currentFiles: textFiles,
@@ -1355,6 +1371,10 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
   },
 
   triggerPatcher: async (errorMessage, stackTrace, options) => {
+    const freeOnlyMode = get().freeOnlyMode;
+    if (!freeOnlyMode && typeof window !== 'undefined' && !window.confirm(
+      'This repair may use paid or price-unverified models and may incur charges. Continue?'
+    )) return false;
     const { projects, activeProjectId, isPipelineRunning } = get();
     if (isPipelineRunning || !activeProjectId || patchingLock) return false;
     if (options?.autoHeal && Date.now() < patchCooldownUntil) return false;
@@ -1401,6 +1421,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
           projectId: active.id,
           errorMessage,
           stackTrace,
+          costConsent: !freeOnlyMode,
           files: textFiles,
           retryCount: active.retryCount,
           model: active.model,

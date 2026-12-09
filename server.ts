@@ -9,6 +9,8 @@ import { readFile } from 'node:fs/promises';
 import { createServer as createViteServer } from 'vite';
 import {
   AgentConfigUpdateSchema,
+  AIProviderPreferencesSchema,
+  AIProviderUpsertSchema,
   BundleRequestSchema,
   GenerateRequestSchema,
   PatchRequestSchema,
@@ -23,8 +25,27 @@ import {
 } from './server/agents/pipeline.js';
 import { getDefaultModel, hasGeminiApiKey, hasNvidiaApiKey } from './server/gemini.js';
 import { githubRouter } from './server/github/routes.js';
-import { initProviders, listProviderIds } from './server/llm/registry.js';
+import {
+  getProvider,
+  getProviderAuthorization,
+  getProviderConfiguration,
+  getProviderDefinition,
+  hasEnvironmentProvider,
+  initProviders,
+  listProviderDefinitions,
+  listProviderIds,
+} from './server/llm/registry.js';
 import { discoverModels, providerHealth } from './server/llm/routing.js';
+import { getProviderAnalytics } from './server/llm/analytics.js';
+import {
+  getAIProviderPreferences,
+  getProviderCredential,
+  removeProviderCredential,
+  saveAIProviderPreferences,
+  saveProviderCredential,
+} from './server/llm/providerConfigStore.js';
+import { encryptProviderKey } from './server/llm/credentials.js';
+import { validateProviderBaseUrl } from './server/llm/providerHttp.js';
 import { bundleProjectFiles } from './server/previewBundler.js';
 import { configuredAccounts, requireStudioAccount, studioAccount } from './server/access.js';
 import { hasSupabaseConfig, studioStore } from './server/store.js';
@@ -168,12 +189,155 @@ async function startServer() {
   // Configured providers and available model IDs
   app.get('/api/models', async (_req: Request, res: Response) => {
     const models = await discoverModels();
-    res.json(Object.fromEntries(Object.entries(models).map(([id, entries]) => [id, entries.map((entry) => entry.id)])));
+    const preferences = getAIProviderPreferences();
+    res.json(Object.fromEntries(Object.entries(models).map(([id, entries]) => [
+      id,
+      entries.filter((entry) =>
+        getProviderAuthorization(id).allowProjectData &&
+        (!preferences.freeOnly || entry.costClass === 'free' || entry.costClass === 'local')
+      ).map((entry) => entry.id),
+    ])));
   });
 
   app.get('/api/provider-health', async (_req: Request, res: Response) => {
     await discoverModels();
     res.json(providerHealth());
+  });
+
+  app.get('/api/ai/providers', async (_req: Request, res: Response) => {
+    await discoverModels();
+    const configured = new Set(listProviderIds());
+    const providers = listProviderDefinitions().map((definition) => {
+      const profile = getProviderConfiguration(definition.id);
+      const authorization = getProviderAuthorization(definition.id);
+      return {
+        ...definition,
+        configured: configured.has(definition.id),
+        credentialSource: profile?.source === 'managed' && profile.encryptedApiKey
+          ? 'managed'
+          : hasEnvironmentProvider(definition.id) ? 'environment' : profile?.source ?? null,
+        managedSettings: profile?.source === 'managed',
+        hasCredential: hasEnvironmentProvider(definition.id) || Boolean(
+          profile?.source === 'managed' && profile.encryptedApiKey
+        ) || !definition.requiresApiKey && configured.has(definition.id),
+        baseUrl: profile?.source === 'managed' ? profile.baseUrl ?? definition.baseUrl : definition.baseUrl,
+        manualModels: profile?.source === 'managed' ? profile.manualModels : [],
+        allowProjectData: authorization.allowProjectData,
+        health: providerHealth()[definition.id] ?? { state: 'unknown' },
+      };
+    });
+    res.json({
+      providers,
+      encryptionConfigured: (process.env.STUDIO_PROVIDER_ENCRYPTION_KEY?.length ?? 0) >= 32,
+    });
+  });
+
+  app.put('/api/ai/providers/:id', async (req: Request, res: Response) => {
+    const parsed = AIProviderUpsertSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid provider configuration', details: parsed.error.flatten() });
+      return;
+    }
+    const id = String(req.params.id);
+    const definition = getProviderDefinition(parsed.data.providerType);
+    if (!definition || id !== definition.id) {
+      res.status(400).json({ error: 'Provider type does not match the provider ID.' });
+      return;
+    }
+    if (definition.requiresCustomUrl && !parsed.data.baseUrl) {
+      res.status(400).json({ error: 'This provider requires its deployment endpoint URL.' });
+      return;
+    }
+    let baseUrl: string | undefined;
+    try {
+      const candidate = parsed.data.baseUrl ?? definition.baseUrl;
+      if (candidate) {
+        baseUrl = await validateProviderBaseUrl(candidate, {
+          local: definition.local,
+          trustedBuiltIn: candidate === definition.baseUrl,
+        });
+      }
+    } catch (error) {
+      res.status(400).json({ error: error instanceof Error ? error.message : 'Invalid provider endpoint.' });
+      return;
+    }
+    const current = getProviderCredential(id);
+    const environmentConfigured = getProviderConfiguration(id)?.source === 'environment';
+    const apiKey = parsed.data.apiKey?.trim();
+    if (definition.requiresApiKey && !apiKey && !current?.encryptedApiKey && !environmentConfigured) {
+      res.status(400).json({ error: 'Enter an API key to configure this provider.' });
+      return;
+    }
+    let encryptedApiKey = current?.encryptedApiKey;
+    if (apiKey) {
+      try {
+        encryptedApiKey = encryptProviderKey(apiKey);
+      } catch (error) {
+        res.status(503).json({ error: error instanceof Error ? error.message : 'Provider credential encryption is unavailable.' });
+        return;
+      }
+    }
+    saveProviderCredential(id, {
+      providerType: definition.id,
+      encryptedApiKey,
+      baseUrl,
+      manualModels: parsed.data.manualModels,
+      allowProjectData: parsed.data.allowProjectData,
+      updatedAt: new Date().toISOString(),
+    });
+    res.json({ saved: true });
+  });
+
+  app.delete('/api/ai/providers/:id', (req: Request, res: Response) => {
+    const id = String(req.params.id);
+    const removed = removeProviderCredential(id);
+    res.json({ removed });
+  });
+
+  app.post('/api/ai/providers/:id/test', async (req: Request, res: Response) => {
+    const id = String(req.params.id);
+    if (!getProviderConfiguration(id)) {
+      res.status(404).json({ error: 'Provider is not configured.' });
+      return;
+    }
+    try {
+      const provider = getProvider(id);
+      const timeout = AbortSignal.timeout(10_000);
+      const testConnection = (provider as typeof provider & { testConnection?: (signal?: AbortSignal) => Promise<number> }).testConnection;
+      const count = testConnection
+        ? await testConnection.call(provider, timeout)
+        : (await provider.listModelDetails?.(timeout) ?? await provider.listModels?.(timeout) ?? []).length;
+      res.json({ ok: true, modelCount: count, verifiedAt: new Date().toISOString() });
+    } catch {
+      res.status(502).json({ error: 'Connection test failed. Verify the endpoint, credentials, and provider availability.' });
+    }
+  });
+
+  app.get('/api/ai/models', async (_req: Request, res: Response) => {
+    const models = await discoverModels();
+    res.json({ models: Object.values(models).flat() });
+  });
+
+  app.get('/api/ai/analytics', (_req: Request, res: Response) => {
+    res.json(getProviderAnalytics());
+  });
+
+  app.get('/api/ai/preferences', (_req: Request, res: Response) => {
+    res.json(getAIProviderPreferences());
+  });
+
+  app.put('/api/ai/preferences', (req: Request, res: Response) => {
+    const parsed = AIProviderPreferencesSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid AI provider preferences', details: parsed.error.flatten() });
+      return;
+    }
+    if (!parsed.data.freeOnly && !parsed.data.confirmPaidAccess) {
+      res.status(409).json({ error: 'Confirm that potentially billable models may be used before disabling Free Only Mode.' });
+      return;
+    }
+    const { confirmPaidAccess: _confirmPaidAccess, ...preferences } = parsed.data;
+    res.json(saveAIProviderPreferences(preferences));
   });
 
   // Projects CRUD

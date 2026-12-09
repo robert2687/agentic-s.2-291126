@@ -5,6 +5,10 @@ import type {
   AgentEvent,
   AgentId,
   AttachmentPayload,
+  AIModelDetails,
+  AIProviderAnalytics,
+  AIProviderPreferences,
+  AIProviderSummary,
   BundleResponse,
   PatchResult,
   PrdArtifact,
@@ -110,6 +114,78 @@ export const studioApi = {
     return res.json();
   },
 
+  async listAIProviders(): Promise<{ providers: AIProviderSummary[]; encryptionConfigured: boolean }> {
+    const res = await studioFetch('/api/ai/providers');
+    if (!res.ok) throw new Error('Failed to load AI provider settings');
+    return res.json();
+  },
+
+  async saveAIProvider(
+    id: string,
+    value: {
+      providerType: string;
+      apiKey?: string;
+      baseUrl?: string;
+      manualModels: string[];
+      allowProjectData: boolean;
+    }
+  ): Promise<void> {
+    const res = await studioFetch(`/api/ai/providers/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(value),
+    });
+    if (!res.ok) {
+      const body = await res.json().catch(() => null);
+      throw new Error(body?.error || 'Failed to save provider settings');
+    }
+  },
+
+  async removeAIProvider(id: string): Promise<void> {
+    const res = await studioFetch(`/api/ai/providers/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    if (!res.ok) throw new Error('Failed to remove provider');
+  },
+
+  async testAIProvider(id: string): Promise<{ ok: boolean; modelCount: number; verifiedAt: string }> {
+    const res = await studioFetch(`/api/ai/providers/${encodeURIComponent(id)}/test`, { method: 'POST' });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(body?.error || 'Provider connection test failed');
+    return body;
+  },
+
+  async listAIModels(): Promise<AIModelDetails[]> {
+    const res = await studioFetch('/api/ai/models');
+    if (!res.ok) throw new Error('Failed to load AI model catalog');
+    const data = await res.json() as { models: AIModelDetails[] };
+    return data.models;
+  },
+
+  async getAIProviderPreferences(): Promise<AIProviderPreferences> {
+    const res = await studioFetch('/api/ai/preferences');
+    if (!res.ok) throw new Error('Failed to load AI provider preferences');
+    return res.json();
+  },
+
+  async saveAIProviderPreferences(
+    preferences: AIProviderPreferences,
+    confirmPaidAccess = false
+  ): Promise<AIProviderPreferences> {
+    const res = await studioFetch('/api/ai/preferences', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...preferences, confirmPaidAccess }),
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(body?.error || 'Failed to save AI provider preferences');
+    return body;
+  },
+
+  async getAIProviderAnalytics(): Promise<AIProviderAnalytics> {
+    const res = await studioFetch('/api/ai/analytics');
+    if (!res.ok) throw new Error('Failed to load AI provider analytics');
+    return res.json();
+  },
+
   async listModels(): Promise<Record<string, string[]>> {
     const res = await studioFetch('/api/models');
     if (!res.ok) throw new Error('Failed to load available models');
@@ -186,6 +262,7 @@ export const studioApi = {
       projectId?: string;
       prompt: string;
       stack: string[];
+      costConsent?: boolean;
       model?: string;
       qualityMode?: GenerationMode;
       attachments?: AttachmentPayload[];
@@ -212,6 +289,7 @@ export const studioApi = {
     payload: {
       projectId: string;
       refinementPrompt: string;
+      costConsent?: boolean;
       model?: string;
       qualityMode?: GenerationMode;
       currentFiles: ProjectFile[];
@@ -234,6 +312,7 @@ export const studioApi = {
     payload: {
       projectId: string;
       errorMessage: string;
+      costConsent?: boolean;
       stackTrace?: string;
       files: ProjectFile[];
       retryCount: number;

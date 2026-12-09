@@ -1,9 +1,16 @@
 import { GeminiProvider } from './gemini.js';
-import { AnthropicProvider, ChatApiProvider } from './httpProviders.js';
+import { AnthropicProvider } from './httpProviders.js';
 import { NvidiaProvider } from './nvidia.js';
 import type { CompletionRequest, CompletionResult, LLMProvider } from './provider.js';
+import { PROVIDER_CATALOG, getProviderDefinition } from './catalog.js';
+import { decryptProviderKey } from './credentials.js';
+import { CohereProvider } from './cohere.js';
+import { OpenAICompatibleProvider } from './openaiCompatible.js';
+import { getProviderCredential, listProviderCredentialIds } from './providerConfigStore.js';
+import { studioAccount } from '../access.js';
 
 const providers = new Map<string, LLMProvider>();
+const configuredProviders = new Map<string, { signature: string; provider: LLMProvider }>();
 
 export function getEnvironmentValue(
   name: string,
@@ -47,9 +54,13 @@ export function initProviders(
   const openai = cleanKey(env.OPENAI_API_KEY);
   const anthropic = cleanKey(env.ANTHROPIC_API_KEY);
   const openrouter = cleanKey(env.OPENROUTER_API_KEY);
-  if (openai) providers.set('openai', new ChatApiProvider('openai', openai));
+  if (openai) providers.set('openai', new OpenAICompatibleProvider({
+    id: 'openai', apiKey: openai, baseUrl: 'https://api.openai.com/v1', trustedBuiltIn: true,
+  }));
   if (anthropic) providers.set('anthropic', new AnthropicProvider(anthropic));
-  if (openrouter) providers.set('openrouter', new ChatApiProvider('openrouter', openrouter));
+  if (openrouter) providers.set('openrouter', new OpenAICompatibleProvider({
+    id: 'openrouter', apiKey: openrouter, baseUrl: 'https://openrouter.ai/api/v1', trustedBuiltIn: true,
+  }));
 
   if (providers.size === 0 && !options?.allowEmpty) {
     throw new Error('Configure at least one model provider in .env');
@@ -57,18 +68,96 @@ export function initProviders(
 }
 
 export function getProvider(id: string): LLMProvider {
+  const stored = getProviderCredential(id);
+  if (stored) {
+    const definition = getProviderDefinition(stored.providerType);
+    if (!definition) throw new Error(`Unknown provider type "${stored.providerType}"`);
+    const apiKey = stored.encryptedApiKey ? decryptProviderKey(stored.encryptedApiKey) : undefined;
+    const baseUrl = stored.baseUrl || definition.baseUrl;
+    if (!baseUrl) throw new Error(`Provider "${id}" requires a configured endpoint URL`);
+    if (definition.requiresApiKey && !apiKey) {
+      const environmentProvider = providers.get(id);
+      if (environmentProvider && baseUrl === definition.baseUrl) return environmentProvider;
+      throw new Error(`Provider "${id}" requires an API key`);
+    }
+    const signature = JSON.stringify([studioAccount.getStore() ?? '', stored.updatedAt, baseUrl]);
+    const cached = configuredProviders.get(id);
+    if (cached?.signature === signature) return cached.provider;
+    let provider: LLMProvider;
+    switch (definition.driver) {
+      case 'gemini':
+        provider = new GeminiProvider(apiKey!);
+        break;
+      case 'nvidia':
+        provider = new NvidiaProvider(apiKey!, baseUrl);
+        break;
+      case 'cohere':
+        provider = new CohereProvider(apiKey!, baseUrl);
+        break;
+      case 'anthropic':
+        provider = new AnthropicProvider(apiKey!);
+        break;
+      case 'openai-compatible':
+        provider = new OpenAICompatibleProvider({
+          id,
+          apiKey,
+          baseUrl,
+          local: definition.local,
+          trustedBuiltIn: baseUrl === definition.baseUrl,
+          manualModels: stored.manualModels,
+        });
+        break;
+    }
+    configuredProviders.set(id, { signature, provider });
+    return provider;
+  }
   const p = providers.get(id);
   if (!p) throw new Error(`Provider "${id}" is not configured`);
   return p;
 }
 
 export function hasProvider(id: string): boolean {
+  return providers.has(id) || listProviderCredentialIds().includes(id);
+}
+
+export function hasEnvironmentProvider(id: string): boolean {
   return providers.has(id);
 }
 
 export function listProviderIds(): string[] {
-  return [...providers.keys()];
+  return [...new Set([...providers.keys(), ...listProviderCredentialIds()])];
 }
+
+export function getProviderAuthorization(id: string): { configured: boolean; allowProjectData: boolean; local: boolean } {
+  const stored = getProviderCredential(id);
+  if (stored) {
+    const definition = getProviderDefinition(stored.providerType);
+    return {
+      configured: true,
+      allowProjectData: Boolean(stored.allowProjectData) || Boolean(definition?.local),
+      local: Boolean(definition?.local),
+    };
+  }
+  const definition = getProviderDefinition(id);
+  const configured = providers.has(id);
+  return {
+    configured,
+    allowProjectData: Boolean(definition?.local),
+    local: Boolean(definition?.local),
+  };
+}
+
+export function getProviderConfiguration(id: string) {
+  const stored = getProviderCredential(id);
+  if (stored) return { ...stored, source: 'managed' as const };
+  return providers.has(id) ? { source: 'environment' as const } : undefined;
+}
+
+export function listProviderDefinitions() {
+  return PROVIDER_CATALOG;
+}
+
+export { getProviderDefinition };
 
 /** Splits "nvidia:moonshotai/kimi-k3.1-pro" at the FIRST colon, or routes bare "org/model" NIM IDs to nvidia. */
 export function parseModelSpec(spec: string): { provider: string; model: string } {

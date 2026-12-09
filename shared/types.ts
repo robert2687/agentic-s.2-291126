@@ -51,8 +51,95 @@ export interface TokenUsage {
   outputTokens: number;
   totalTokens: number;
   estimatedCostUsd?: number;
+  reportedCostUsd?: number;
   source?: 'provider';
   partial?: boolean;
+}
+
+export type AIModelCostClass = 'free' | 'trial' | 'paid' | 'local' | 'unverified';
+
+export interface AIModelDetails {
+  id: string;
+  spec: string;
+  provider: string;
+  tier: 0 | 1 | 2;
+  roles: string[];
+  vision?: boolean;
+  structured?: boolean;
+  toolCalling?: boolean;
+  streaming?: boolean;
+  contextWindow?: number;
+  price?: { input: number; output: number };
+  costClass: AIModelCostClass;
+  pricingVerified: boolean;
+  catalogSource?: 'provider' | 'manual';
+}
+
+export interface AIProviderSummary {
+  id: string;
+  name: string;
+  driver: string;
+  baseUrl?: string;
+  local?: boolean;
+  requiresApiKey: boolean;
+  requiresCustomUrl?: boolean;
+  notes?: string;
+  configured: boolean;
+  credentialSource: 'managed' | 'environment' | null;
+  managedSettings: boolean;
+  hasCredential: boolean;
+  manualModels: string[];
+  allowProjectData: boolean;
+  health: { state: string; latencyMs?: number };
+}
+
+export interface AIProviderPreferences {
+  freeOnly: boolean;
+  agentModels: Record<string, string>;
+}
+
+export interface AIProviderAnalytics {
+  requests: number;
+  successes: number;
+  failures: number;
+  rateLimitErrors: number;
+  fallbackEvents: number;
+  inputTokens: number;
+  outputTokens: number;
+  actualCostUsd: number;
+  estimatedCostUsd: number;
+  providers: Array<{
+    providerId: string;
+    requests: number;
+    successes: number;
+    failures: number;
+    rateLimitErrors: number;
+    fallbackEvents: number;
+    inputTokens: number;
+    outputTokens: number;
+    actualCostUsd: number;
+    estimatedCostUsd: number;
+    averageResponseMs: number;
+  }>;
+  models: Array<{
+    providerId: string;
+    modelId: string;
+    requests: number;
+    successes: number;
+    failures: number;
+    rateLimitErrors: number;
+    fallbackEvents: number;
+    inputTokens: number;
+    outputTokens: number;
+    actualCostUsd: number;
+    estimatedCostUsd: number;
+    costAvailable: boolean;
+    averageResponseMs: number;
+    lastUsedAt?: string;
+    lastError?: string;
+  }>;
+  errors: Array<{ providerId: string; modelId: string; timestamp: string; status?: number; message: string }>;
+  since?: string;
 }
 
 export interface PrdArtifact {

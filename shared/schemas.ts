@@ -435,6 +435,7 @@ const ProjectIdSchema = z.string().min(1).refine(
 export const GenerateRequestSchema = z.object({
   projectId: ProjectIdSchema.optional(),
   qualityMode: GenerationModeSchema.optional(),
+  costConsent: z.boolean().default(false),
   prompt: z.string().min(4, 'Prompt must be at least 4 characters').max(8000),
   stack: z.array(z.string()).min(1).max(10),
   model: z.string().min(1).max(120).optional(),
@@ -455,6 +456,7 @@ export const GenerateRequestSchema = z.object({
 export const RefineRequestSchema = z.object({
   projectId: z.string().min(1),
   qualityMode: GenerationModeSchema.optional(),
+  costConsent: z.boolean().default(false),
   refinementPrompt: z.string().min(2).max(4000),
   model: z.string().min(1).max(120).optional(),
   currentFiles: z.array(ProjectFileSchema),
@@ -465,6 +467,7 @@ export const RefineRequestSchema = z.object({
 export const PatchRequestSchema = z.object({
   projectId: z.string().min(1),
   qualityMode: GenerationModeSchema.optional(),
+  costConsent: z.boolean().default(false),
   errorMessage: z.string().min(1).max(10000),
   stackTrace: z.string().max(15000).optional(),
   files: z.array(ProjectFileSchema).min(1),
@@ -480,6 +483,20 @@ export const AgentConfigUpdateSchema = z.object({
   systemPrompt: z.string().min(10).max(8000),
   model: z.string().min(1).max(120),
   temperature: z.number().min(0).max(2),
+});
+
+export const AIProviderUpsertSchema = z.object({
+  providerType: z.string().min(1).max(80),
+  apiKey: z.string().max(4096).optional(),
+  baseUrl: z.string().url().max(2048).optional(),
+  manualModels: z.array(z.string().trim().min(1).max(200)).max(100).default([]),
+  allowProjectData: z.boolean().default(false),
+});
+
+export const AIProviderPreferencesSchema = z.object({
+  freeOnly: z.boolean(),
+  confirmPaidAccess: z.boolean().optional(),
+  agentModels: z.record(z.string().min(1).max(80), z.string().min(1).max(240)).default({}),
 });
 
 export const ProjectVersionSchema = z.object({

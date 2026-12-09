@@ -26,7 +26,7 @@ function usageFromChat(raw?: { prompt_tokens?: number; completion_tokens?: numbe
   const inputTokens = raw.prompt_tokens ?? 0;
   const outputTokens = raw.completion_tokens ?? 0;
   return { inputTokens, outputTokens, totalTokens: raw.total_tokens ?? inputTokens + outputTokens,
-    estimatedCostUsd: typeof raw.cost === 'number' && raw.cost >= 0 ? raw.cost : undefined };
+    reportedCostUsd: typeof raw.cost === 'number' && raw.cost >= 0 ? raw.cost : undefined };
 }
 
 export async function readChatCompletion(response: Response, req: CompletionRequest): Promise<CompletionResult> {

@@ -3,6 +3,7 @@ import { studioApi } from '../services/api';
 import { Monitor, Moon, Server, ShieldCheck, Sun } from 'lucide-react';
 import { useStudioStore } from '../store/useStudioStore';
 import { Badge, Button, Card } from './ui/primitives';
+import { AIProviderManager } from './AIProviderManager';
 
 export function SettingsView({ onOpenCompatCheck }: { onOpenCompatCheck: () => void }) {
   const theme = useStudioStore((s) => s.theme);
@@ -36,9 +37,11 @@ export function SettingsView({ onOpenCompatCheck }: { onOpenCompatCheck: () => v
           Settings
         </h1>
         <p className="text-sm text-slate-600 dark:text-slate-400">
-          Workspace appearance, default model selection, and server-side credential status.
+          Manage AI providers, model routing, cost controls, and workspace appearance.
         </p>
       </header>
+
+      <AIProviderManager />
 
       {/* Server-Side Credentials & API Keys (Read-Only Status) */}
       <Card className="p-5 space-y-4">
@@ -52,8 +55,8 @@ export function SettingsView({ onOpenCompatCheck }: { onOpenCompatCheck: () => v
                 Server-Side API Credentials
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                API keys are managed exclusively via server environment secrets and never serialized
-                to the browser.
+                Provider credentials are encrypted and stored server-side. They are never returned
+                to the browser after saving.
               </p>
             </div>
           </div>
