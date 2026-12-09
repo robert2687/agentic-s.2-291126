@@ -906,6 +906,7 @@ Rules: minimal changes, keep behaviour, only edit files under src/, do not add p
 export async function runGenerationPipeline(params: {
   projectId?: string;
   qualityMode?: GenerationMode;
+  costConsent?: boolean;
   prompt: string;
   stack: string[];
   model?: string;
@@ -946,6 +947,7 @@ export async function runGenerationPipeline(params: {
     try {
       const result = await routingStage.run({
         mode, stage, failed, preferred,
+        costConsent: params.costConsent,
         report: (details) => emit({ ...makeEvent(stage, details.status, details.message), ...details }),
       }, task);
       emit({ ...makeEvent(stage, 'done', `${labels[stage]} finished`), durationMs: Date.now() - stageStarted });
@@ -1110,11 +1112,13 @@ function maintenanceStage<T>(
   stage: GenerationStage,
   mode: GenerationMode,
   failed: Set<string>,
+  costConsent: boolean | undefined,
   emit: EventEmitterFn,
   run: () => Promise<T>
 ) {
   return routingStage.run({
     stage, mode, failed,
+    costConsent,
     report: (details) => emit({ ...makeEvent(stage, details.status, details.message), ...details }),
   }, run);
 }
@@ -1125,6 +1129,7 @@ function maintenanceStage<T>(
 export async function runRefinementPipeline(params: {
   projectId: string;
   qualityMode?: GenerationMode;
+  costConsent?: boolean;
   refinementPrompt: string;
   model?: string;
   currentFiles: ProjectFile[];
@@ -1148,7 +1153,7 @@ export async function runRefinementPipeline(params: {
 
   emit(makeEvent('planner', 'running', `Refining requirements: "${params.refinementPrompt}"`));
 
-  const updatedPrd = await maintenanceStage('planner', mode, failed, emit, () => generateStructuredJson({
+  const updatedPrd = await maintenanceStage('planner', mode, failed, params.costConsent, emit, () => generateStructuredJson({
     onUsage,
     model: plannerCfg.model,
     systemInstruction: `${plannerCfg.systemPrompt}\n${CONCISE_PRD_RULE}`,
@@ -1203,7 +1208,7 @@ ${PREVIEW_STATE_RULE}`;
     .map((f) => `<<<FILE: ${f.path}>>>\n${f.content}\n<<<END>>>`)
     .join('\n\n');
 
-  const rawRefined = await maintenanceStage('coder', mode, failed, emit, () => generateText({
+  const rawRefined = await maintenanceStage('coder', mode, failed, params.costConsent, emit, () => generateText({
     onUsage,
     model: coderCfg.model,
     systemInstruction: refineSystem,
@@ -1251,7 +1256,7 @@ Keep imports restricted to react, react-dom, lucide-react, clsx, tailwind-merge,
     }
     nextFiles = Array.from(fileMap.values());
   } else {
-    const codeOut = await maintenanceStage('coder', mode, failed, emit, () => generateStructuredJson({
+    const codeOut = await maintenanceStage('coder', mode, failed, params.costConsent, emit, () => generateStructuredJson({
       onUsage,
       model: coderCfg.model,
       systemInstruction: coderCfg.systemPrompt,
@@ -1341,6 +1346,7 @@ Keep imports restricted to react, react-dom, lucide-react, clsx, tailwind-merge,
 export async function runPatcherPipeline(params: {
   projectId: string;
   qualityMode?: GenerationMode;
+  costConsent?: boolean;
   errorMessage: string;
   stackTrace?: string;
   files: ProjectFile[];
@@ -1386,7 +1392,7 @@ export async function runPatcherPipeline(params: {
   const failed = new Set<string>();
   const patchGraph = new StateGraph(PipelineAnnotation)
     .addNode('patcher', (state) => maintenanceStage(
-      'patcher', params.qualityMode ?? 'fast', failed, params.onEvent, () => nodes.patcherNode(state)
+      'patcher', params.qualityMode ?? 'fast', failed, params.costConsent, params.onEvent, () => nodes.patcherNode(state)
     ))
     .addNode('validateBuild', nodes.validateBuildNode)
     .addEdge(START, 'patcher')

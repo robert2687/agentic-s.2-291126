@@ -27,6 +27,7 @@ export interface CompletionUsage {
   outputTokens: number;
   totalTokens: number;
   estimatedCostUsd?: number;
+  reportedCostUsd?: number;
 }
 
 export interface CompletionResult {
@@ -39,7 +40,13 @@ export interface ModelDetails {
   id: string;
   vision?: boolean;
   structured?: boolean;
+  toolCalling?: boolean;
+  streaming?: boolean;
+  contextWindow?: number;
   price?: { input: number; output: number };
+  costClass?: 'free' | 'trial' | 'paid' | 'local' | 'unverified';
+  pricingVerified?: boolean;
+  catalogSource?: 'provider' | 'manual';
 }
 
 /** Every backend (Gemini, NVIDIA, ...) implements this single interface. */

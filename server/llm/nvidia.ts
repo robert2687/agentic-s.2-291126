@@ -1,14 +1,39 @@
 import { readChatCompletion, requireResponse } from './httpProviders.js';
 import type { CompletionRequest, CompletionResult, LLMProvider } from './provider.js';
+import { providerFetch, providerResponseError } from './providerHttp.js';
 
-const BASE_URL = 'https://integrate.api.nvidia.com/v1'; // OpenAI-compatible endpoint
+const DEFAULT_BASE_URL = 'https://integrate.api.nvidia.com/v1';
 const MAX_RETRIES = 4;
 const DEFAULT_REQUEST_TIMEOUT_MS = 120_000;
 const NEMOTRON_MODEL = 'nvidia/nemotron-3-ultra-550b-a55b';
 const LIGHTNING_MODEL = 'nvidia/nemotron-3.5-lightning-30b-a3b';
 const NEMOTRON_MAX_TOKENS = 16_384;
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', abort);
+      resolve();
+    }, ms);
+    const abort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? new DOMException('Request aborted', 'AbortError'));
+    };
+    signal?.addEventListener('abort', abort, { once: true });
+  });
+}
+
+function retryDelay(response: Response, attempt: number): number {
+  const header = response.headers.get('retry-after');
+  if (header) {
+    const seconds = Number(header);
+    const date = Date.parse(header);
+    const delay = Number.isFinite(seconds) ? seconds * 1000 : Number.isFinite(date) ? date - Date.now() : NaN;
+    if (Number.isFinite(delay) && delay >= 0) return Math.min(delay, 60 * 60_000);
+  }
+  return 2000 * 2 ** attempt;
+}
 
 const getRequestTimeoutMs = (adaptive?: number) => {
   const configuredTimeout = Number(process.env.NVIDIA_REQUEST_TIMEOUT_MS);
@@ -47,7 +72,11 @@ function isGenerativeChatModel(id: string): boolean {
 export class NvidiaProvider implements LLMProvider {
   id = 'nvidia';
 
-  constructor(private apiKey: string) {}
+  constructor(private apiKey: string, private baseUrl = DEFAULT_BASE_URL) {}
+
+  private get base() {
+    return this.baseUrl.replace(/\/+$/, '');
+  }
 
   async complete(req: CompletionRequest): Promise<CompletionResult> {
     const isNemotron = req.model === NEMOTRON_MODEL;
@@ -103,6 +132,7 @@ export class NvidiaProvider implements LLMProvider {
       const controller = new AbortController();
       let timedOut = false;
       let shouldRetry = false;
+      let delayBeforeRetryMs = 0;
       let result: CompletionResult | undefined;
       const timeout = setTimeout(() => {
         timedOut = true;
@@ -123,7 +153,7 @@ export class NvidiaProvider implements LLMProvider {
       });
 
       try {
-        let res = await fetch(`${BASE_URL}/chat/completions`, {
+        let res = await providerFetch(`${this.base}/chat/completions`, {
           method: 'POST',
           signal: controller.signal,
           headers: {
@@ -144,7 +174,7 @@ export class NvidiaProvider implements LLMProvider {
             compatiblePayload.max_completion_tokens = payload.max_tokens;
           }
           if (JSON.stringify(compatiblePayload) !== JSON.stringify(payload)) {
-            res = await fetch(`${BASE_URL}/chat/completions`, {
+            res = await providerFetch(`${this.base}/chat/completions`, {
               method: 'POST',
               signal: controller.signal,
               headers: {
@@ -167,8 +197,9 @@ export class NvidiaProvider implements LLMProvider {
         // Free tier is rate limited (about 40 requests/minute): back off and retry.
         if ((res.status === 429 || res.status >= 500) && attempt < MAX_RETRIES) {
           shouldRetry = true;
+          delayBeforeRetryMs = retryDelay(res, attempt);
         } else if (!res.ok) {
-          throw new Error(`NVIDIA API ${res.status}: ${(await res.text()).slice(0, 500)}`);
+          throw await providerResponseError(res, this.apiKey);
         } else {
           const completed = await readChatCompletion(res, req);
           const text = stripThinking(completed.text);
@@ -191,7 +222,10 @@ export class NvidiaProvider implements LLMProvider {
       }
 
       if (shouldRetry) {
-        await sleep(2000 * 2 ** attempt);
+        if (delayBeforeRetryMs >= timeoutMs) {
+          throw new Error(`NVIDIA provider requested a retry delay of ${delayBeforeRetryMs} ms, beyond the request timeout.`);
+        }
+        await sleep(delayBeforeRetryMs, req.signal);
         continue;
       }
       if (result) return result;
@@ -199,10 +233,10 @@ export class NvidiaProvider implements LLMProvider {
   }
 
   async listModels(signal?: AbortSignal): Promise<string[]> {
-    const response = await requireResponse(await fetch(`${BASE_URL}/models`, {
+    const response = await requireResponse(await providerFetch(`${this.base}/models`, {
       headers: { Authorization: `Bearer ${this.apiKey}` },
       signal,
-    }));
+    }, { trustedBuiltIn: this.base === DEFAULT_BASE_URL }));
     const data = await response.json() as { data?: Array<{ id: string }> };
     if (!Array.isArray(data.data)) throw new Error('Invalid NVIDIA model catalog');
     return data.data.flatMap((model) =>

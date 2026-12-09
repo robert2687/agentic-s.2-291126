@@ -2,6 +2,9 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type { GenerationMode, GenerationStage } from '../../shared/quality.js';
 import type { CompletionRequest, CompletionResult, ModelDetails } from './provider.js';
 import { completeWith, getProvider, listProviderIds, parseModelSpec } from './registry.js';
+import { getProviderAuthorization } from './registry.js';
+import { getAIProviderPreferences } from './providerConfigStore.js';
+import { recordProviderFailure, recordProviderSuccess } from './analytics.js';
 
 type Role = 'reasoning' | 'design' | 'coding' | 'structured' | 'vision';
 type Tier = 0 | 1 | 2;
@@ -11,7 +14,7 @@ type RouteEvent = {
   model?: string; provider?: string; attempt?: number; durationMs?: number;
   status: 'running' | 'done' | 'error'; message: string;
 };
-type RoutingStage = { mode: GenerationMode; stage: GenerationStage; report: (event: RouteEvent) => void; preferred?: string; failed: Set<string>; plannerDeadline?: number };
+type RoutingStage = { mode: GenerationMode; stage: GenerationStage; report: (event: RouteEvent) => void; preferred?: string; failed: Set<string>; costConsent?: boolean; plannerDeadline?: number };
 export const routingStage = new AsyncLocalStorage<RoutingStage>();
 
 const stageRoles: Record<GenerationStage, Role> = {
@@ -90,7 +93,18 @@ export async function discoverModels() {
         const { models: overrides } = getConfiguration();
         const models = items.map((item) => {
           const spec = `${provider}:${item.id}`;
-          return { ...item, provider, spec, ...(overrides[spec] ?? classify(provider, item)) };
+          const local = provider === 'ollama' || provider === 'lm-studio';
+          const costClass = item.costClass ?? (local ? 'local' : item.price
+            ? item.price.input === 0 && item.price.output === 0 ? 'free' : 'paid'
+            : 'unverified');
+          return {
+            ...item,
+            provider,
+            spec,
+            costClass,
+            pricingVerified: item.pricingVerified ?? Boolean(item.price),
+            ...(overrides[spec] ?? classify(provider, item)),
+          };
         }).filter((model) => model.roles.length);
         catalogs.set(provider, { owner, expires: Date.now() + 5 * 60_000, models });
         if (!health.has(provider)) health.set(provider, { state: 'healthy', failures: 0, unhealthyUntil: 0 });
@@ -143,6 +157,10 @@ export async function routeCompletion(
   const role = stageRoles[stage.stage];
   const requiredVision = options.hasImages || role === 'vision';
   const explicit = !options.auto && options.model ? normalizeSpec(options.model) : undefined;
+  const preferences = getAIProviderPreferences();
+  if (!preferences.freeOnly && !stage.costConsent) {
+    throw new Error('Potentially billable model use requires explicit user confirmation.');
+  }
   const concisePlanning = !explicit && stage.mode === 'professional' && stage.stage === 'planner';
   const rawTimeout = Number(process.env.STUDIO_MODEL_TIMEOUT_MS);
   const configuredTimeout = Number.isFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : 0;
@@ -153,11 +171,28 @@ export async function routeCompletion(
   const discovered = Object.values(await discoverModels()).flat();
   options.signal?.throwIfAborted();
   const priorities = [...(configured[`${stage.mode}.${stage.stage}`] ?? configured[stage.stage] ?? configured[role] ?? [])];
-  if (stage.preferred && stage.preferred !== 'auto') priorities.push(normalizeSpec(stage.preferred));
+  const stageAgent: Partial<Record<GenerationStage, string>> = {
+    planner: 'planning-agent',
+    designer: 'frontend-developer-agent',
+    architect: 'architect-agent',
+    components: 'frontend-developer-agent',
+    backend: 'backend-developer-agent',
+    coder: 'frontend-developer-agent',
+    patcher: 'debugging-agent',
+    validator: 'testing-agent',
+    'functional-qa': 'testing-agent',
+    'visual-qa': 'code-review-agent',
+    optimization: 'code-review-agent',
+  };
+  const agentModel = preferences.agentModels[stageAgent[stage.stage] ?? ''] ??
+    preferences.agentModels[stage.stage] ?? stage.preferred;
+  if (agentModel && agentModel !== 'auto') priorities.unshift(normalizeSpec(agentModel));
   const minTier = stage.mode === 'fast' ? 0 : 1;
   const ordered = discovered.filter((model) =>
     (!requiredVision || model.roles.includes('vision')) &&
     model.roles.includes(role) &&
+    getProviderAuthorization(model.provider).allowProjectData &&
+    (!preferences.freeOnly || model.costClass === 'free' || model.costClass === 'local') &&
     (explicit ? model.spec === explicit : model.tier >= minTier && !stage.failed.has(model.spec))
   ).sort((a, b) => {
     const priority = (model: Model) => priorities.includes(model.spec) ? priorities.indexOf(model.spec) : Infinity;
@@ -177,12 +212,15 @@ export async function routeCompletion(
   if (!ranked.length) {
     throw new Error(explicit
       ? `Model ${explicit} was not discovered or does not meet the ${role}${requiredVision ? ' and vision' : ''} requirements.`
-      : `No discovered model meets the ${stage.mode} ${role}${requiredVision ? ' and vision' : ''} requirements. Check provider configuration and model priorities.`);
+      : preferences.freeOnly
+        ? `No verified zero-cost model meets the ${stage.mode} ${role}${requiredVision ? ' and vision' : ''} requirements. Models with unknown prices are blocked while Free Only Mode is enabled.`
+        : `No discovered, authorized model meets the ${stage.mode} ${role}${requiredVision ? ' and vision' : ''} requirements. Check provider configuration, project-data authorization, and model priorities.`);
   }
 
   let failure: Error | undefined;
   const candidates = ranked.slice(0, stage.mode === 'premium' ? 4 : 3);
   for (const [index, model] of candidates.entries()) {
+    if (stage.failed.has(model.spec) || (health.get(model.provider)?.unhealthyUntil ?? 0) > Date.now()) continue;
     const attempt = index + 1;
     const started = Date.now();
     const remaining = plannerDeadline === undefined ? Infinity : plannerDeadline - started;
@@ -215,10 +253,11 @@ export async function routeCompletion(
       const durationMs = Date.now() - started;
       health.set(model.provider, { state: 'healthy', failures: 0, unhealthyUntil: 0,
         latency: previous?.latency ? (previous.latency + durationMs) / 2 : durationMs });
-      if (result.usage && model.price && result.usage.estimatedCostUsd === undefined) {
+      if (result.usage && model.price && result.usage.reportedCostUsd === undefined) {
         result.usage.estimatedCostUsd = result.usage.inputTokens * model.price.input +
           result.usage.outputTokens * model.price.output;
       }
+      recordProviderSuccess(model.provider, model.id, durationMs, result.usage, index > 0);
       stage.report({ model: model.spec, provider: model.provider, attempt, durationMs, status: 'running',
         message: `Response received in ${(durationMs / 1000).toFixed(1)}s` });
       return { ...result, routedModel: model.spec };
@@ -227,9 +266,19 @@ export async function routeCompletion(
       failure = timeout.aborted ? new Error(`Timed out after ${Math.round(timeoutMs / 1000)} seconds`) :
         error instanceof Error ? error : new Error(String(error));
       const failures = (previous?.failures ?? 0) + 1;
+      const retryAfterMs = (failure as Error & { retryAfterMs?: number }).retryAfterMs;
+      const rateLimited = (failure as Error & { status?: number }).status === 429;
       health.set(model.provider, { state: 'degraded', failures,
-        unhealthyUntil: failures >= 2 ? Date.now() + 60_000 : 0, latency: previous?.latency });
+        unhealthyUntil: retryAfterMs !== undefined ? Date.now() + retryAfterMs :
+          rateLimited ? Date.now() + 60_000 : failures >= 2 ? Date.now() + 60_000 : 0,
+        latency: previous?.latency });
       stage.failed.add(model.spec);
+      recordProviderFailure(model.provider, model.id, Date.now() - started, failure, index > 0);
+      if (rateLimited) {
+        for (const candidate of candidates) {
+          if (candidate.provider === model.provider) stage.failed.add(candidate.spec);
+        }
+      }
       stage.report({ model: model.spec, provider: model.provider, attempt, status: explicit ? 'error' : 'running',
         durationMs: Date.now() - started, message: `${model.spec} failed: ${failure.message.slice(0, 240)}` });
       if (explicit) throw failure;

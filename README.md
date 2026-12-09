@@ -73,9 +73,21 @@ Model routing checks discovered IDs and separates image-capable stages from text
 
 Professional and Premium send screenshots to a configured vision provider. Chromium runs the bundled frontend in fresh, sandboxed browser contexts, blocks service workers and external requests, and tests identified user journeys through browser actions. Install Playwright’s supported Chromium build with `bunx playwright install chromium`, or set `STUDIO_QA_CHROMIUM` to an approved Chromium executable. On macOS, Studio can use Microsoft Edge if it is installed.
 
-## Model configuration
+## AI providers, privacy, and cost controls
 
-Studio discovers models from NVIDIA NIM, Google Gemini, Anthropic, OpenAI, and OpenRouter. Set any of `NVIDIA_API_KEY`, `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or `OPENROUTER_API_KEY` in the server environment. Settings shows discovery health and recent response times. Auto can send run inputs to multiple configured providers during retries.
+Open **Settings → AI Providers** to add and manage Groq, OpenRouter, Google Gemini, SambaNova, NVIDIA NIM, Cloudflare Workers AI, Cohere, Cerebras, SiliconFlow, OpenCode Zen, Kilo Gateway, Z.AI, Nous Research, Hyperbolic, OVHcloud AI Endpoints, Vercel AI Gateway, Ollama, LM Studio, and custom OpenAI-compatible endpoints. Anthropic and OpenAI remain supported. Provider-compatible adapters discover models from provider APIs when available; manual model IDs are a fallback, not proof that a model is available or free.
+
+Set `STUDIO_PROVIDER_ENCRYPTION_KEY` to a secret of at least 32 characters before saving managed API keys. Keys are encrypted with AES-256-GCM in the server data directory and are never returned to the browser. Back up this key securely: managed credentials cannot be decrypted without it. Environment-configured keys remain server-only. Configure `.env` only on the server and never commit real credentials.
+
+Free Only Mode is enabled by default. It routes only models explicitly marked zero-cost by provider pricing metadata and local Ollama/LM Studio models; trial, paid, and unknown-pricing models are excluded. It does not infer a provider's remaining quota. When disabled, the UI asks for confirmation before generation, refinement, and repair runs, and the server rejects billable-model requests without the matching consent flag. Providers may make multiple requests per run; usage and cost data are estimates or provider-reported values, not a billing guarantee. Provider quota and terms remain controlled by each provider.
+
+Hosted providers are **not authorized to receive project prompts or source files until you opt in for that provider** in Settings. This applies to both environment and managed credentials. Local providers are treated as local inference and do not require hosted-data authorization. Provider tests and model discovery send connection metadata/model-list requests, not project code. Only use endpoints and providers you trust with the data you authorize.
+
+The adapter set includes native integrations where request formats differ (Gemini, Cohere, NVIDIA, and Anthropic) and OpenAI-compatible integrations for the compatible gateways. Provider health and analytics are gathered from requests made by this server; analytics are in-memory and reset when the server restarts. Provider quota endpoints are not currently polled, so remaining quotas may be unavailable. No quota-evading retries or account creation are performed.
+
+For local inference, run Ollama or LM Studio on the same machine as the Studio server and use its loopback endpoint. If Studio is inside a container, `127.0.0.1` refers to that container; configure an approved reachable local endpoint only where the server's network policy permits it.
+
+Environment-based providers still require the per-provider project-data opt-in in Settings. Supported environment keys include `NVIDIA_API_KEY`, `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, and `OPENROUTER_API_KEY`. Auto may send an authorized run's inputs to multiple authorized providers during retries.
 
 | Variable | Purpose |
 | --- | --- |

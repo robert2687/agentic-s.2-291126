@@ -7,6 +7,7 @@ import { generateText } from '../server/gemini';
 import { runGenerationPipeline } from '../server/agents/pipeline';
 import { initProviders, getProvider } from '../server/llm/registry';
 import { routingStage } from '../server/llm/routing';
+import { saveAIProviderPreferences, saveProviderCredential } from '../server/llm/providerConfigStore';
 import { readServerEvents } from '../server/llm/stream';
 
 test('SSE decoder handles split CRLF frames and provider usage', async () => {
@@ -23,6 +24,17 @@ test('SSE decoder handles split CRLF frames and provider usage', async () => {
 });
 
 test('premium model routing validates discovered models and never downgrades to Bolt', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'studio-provider-test-'));
+  const originalDir = process.env.STUDIO_DATA_DIR;
+  process.env.STUDIO_DATA_DIR = dir;
+  saveAIProviderPreferences({ freeOnly: false, agentModels: {} });
+  saveProviderCredential('nvidia', {
+    providerType: 'nvidia',
+    baseUrl: 'https://integrate.api.nvidia.com/v1',
+    manualModels: [],
+    allowProjectData: true,
+    updatedAt: new Date().toISOString(),
+  });
   initProviders({ NVIDIA_API_KEY: 'test-key' });
   const provider = getProvider('nvidia');
   const attempted = [];
@@ -36,7 +48,7 @@ test('premium model routing validates discovered models and never downgrades to 
     return { text: 'completed' };
   };
   const events = [];
-  const scope = { mode: 'premium', stage: 'coder', failed: new Set(), report: (event) => events.push(event) };
+  const scope = { mode: 'premium', stage: 'coder', failed: new Set(), costConsent: true, report: (event) => events.push(event) };
   try {
     expect(await routingStage.run(scope, () => generateText({
       autoFallback: true, model: 'auto', prompt: 'Build a task list', systemInstruction: 'Code',
@@ -48,10 +60,24 @@ test('premium model routing validates discovered models and never downgrades to 
     }))).rejects.toThrow('was not discovered');
   } finally {
     initProviders(process.env, { allowEmpty: true });
+    if (originalDir === undefined) delete process.env.STUDIO_DATA_DIR;
+    else process.env.STUDIO_DATA_DIR = originalDir;
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
 test('Professional Auto planning starts with a qualified faster model and bounds retries', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'studio-provider-test-'));
+  const originalDir = process.env.STUDIO_DATA_DIR;
+  process.env.STUDIO_DATA_DIR = dir;
+  saveAIProviderPreferences({ freeOnly: false, agentModels: {} });
+  saveProviderCredential('nvidia', {
+    providerType: 'nvidia',
+    baseUrl: 'https://integrate.api.nvidia.com/v1',
+    manualModels: [],
+    allowProjectData: true,
+    updatedAt: new Date().toISOString(),
+  });
   const previousTimeout = process.env.STUDIO_MODEL_TIMEOUT_MS;
   delete process.env.STUDIO_MODEL_TIMEOUT_MS;
   initProviders({ NVIDIA_API_KEY: 'test-key' });
@@ -66,7 +92,7 @@ test('Professional Auto planning starts with a qualified faster model and bounds
     if (model === lightning) throw new Error('Temporary service failure');
     return { text: 'Plan ready' };
   };
-  const scope = { mode: 'professional', stage: 'planner', failed: new Set(), report() {} };
+  const scope = { mode: 'professional', stage: 'planner', failed: new Set(), costConsent: true, report() {} };
   const request = () => generateText({
     autoFallback: true, model: 'auto', prompt: 'Build a task list', systemInstruction: 'Plan', maxTokens: 2048,
   });
@@ -81,6 +107,62 @@ test('Professional Auto planning starts with a qualified faster model and bounds
   } finally {
     if (previousTimeout !== undefined) process.env.STUDIO_MODEL_TIMEOUT_MS = previousTimeout;
     initProviders(process.env, { allowEmpty: true });
+    if (originalDir === undefined) delete process.env.STUDIO_DATA_DIR;
+    else process.env.STUDIO_DATA_DIR = originalDir;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Free Only blocks unverified models and paid routing requires explicit consent', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'studio-provider-test-'));
+  const originalDir = process.env.STUDIO_DATA_DIR;
+  process.env.STUDIO_DATA_DIR = dir;
+  initProviders({ NVIDIA_API_KEY: 'test-key' });
+  saveProviderCredential('nvidia', {
+    providerType: 'nvidia',
+    baseUrl: 'https://integrate.api.nvidia.com/v1',
+    manualModels: [],
+    allowProjectData: true,
+    updatedAt: new Date().toISOString(),
+  });
+  const provider = getProvider('nvidia');
+  provider.listModels = async () => ['moonshotai/kimi-k3.1-pro'];
+  provider.complete = async () => ({ text: 'completed' });
+  const request = () => generateText({
+    autoFallback: true, model: 'auto', prompt: 'Build a task list', systemInstruction: 'Code',
+  });
+  const scope = { mode: 'fast', stage: 'coder', failed: new Set(), report() {} };
+  try {
+    saveAIProviderPreferences({ freeOnly: true, agentModels: {} });
+    await expect(routingStage.run(scope, request)).rejects.toThrow('No verified zero-cost model');
+
+    saveAIProviderPreferences({ freeOnly: false, agentModels: {} });
+    await expect(routingStage.run(scope, request)).rejects.toThrow('explicit user confirmation');
+    expect(await routingStage.run({ ...scope, costConsent: true }, request)).toBe('completed');
+  } finally {
+    initProviders(process.env, { allowEmpty: true });
+    if (originalDir === undefined) delete process.env.STUDIO_DATA_DIR;
+    else process.env.STUDIO_DATA_DIR = originalDir;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('provider credentials are authenticated-encrypted and hosted endpoints reject reserved addresses', async () => {
+  const { encryptProviderKey, decryptProviderKey } = await import('../server/llm/credentials');
+  const { validateProviderBaseUrl } = await import('../server/llm/providerHttp');
+  const previousEncryptionKey = process.env.STUDIO_PROVIDER_ENCRYPTION_KEY;
+  process.env.STUDIO_PROVIDER_ENCRYPTION_KEY = 'test-secret-with-more-than-thirty-two-characters';
+  try {
+    const encrypted = encryptProviderKey('provider-secret-value');
+    expect(encrypted).not.toContain('provider-secret-value');
+    expect(decryptProviderKey(encrypted)).toBe('provider-secret-value');
+    expect(() => decryptProviderKey(`${encrypted.slice(0, -1)}x`)).toThrow();
+    await expect(validateProviderBaseUrl('https://192.0.2.1')).rejects.toThrow('Private or reserved');
+    await expect(validateProviderBaseUrl('http://127.0.0.1:11434', { local: true }))
+      .resolves.toBe('http://127.0.0.1:11434');
+  } finally {
+    if (previousEncryptionKey === undefined) delete process.env.STUDIO_PROVIDER_ENCRYPTION_KEY;
+    else process.env.STUDIO_PROVIDER_ENCRYPTION_KEY = previousEncryptionKey;
   }
 });
 
@@ -273,7 +355,7 @@ test('OpenRouter and Anthropic stream real protocol shapes and normalize usage',
   try {
     const router = await new ChatApiProvider('openrouter', 'test-key').complete({ ...common, model: 'provider/model' });
     const claude = await new AnthropicProvider('test-key').complete({ ...common, model: 'claude-test' });
-    expect(router.usage?.estimatedCostUsd).toBe(0.003);
+    expect(router.usage?.reportedCostUsd).toBe(0.003);
     expect(claude.usage?.totalTokens).toBe(52);
     expect(deltas).toEqual(['Router result', 'Claude result']);
   } finally {
