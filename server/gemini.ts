@@ -2,6 +2,7 @@ import { Type } from '@google/genai';
 import { z } from 'zod';
 import { PrdArtifactSchema, repairPrd } from '../shared/schemas.js';
 import type { AgentId, AttachmentPayload } from '../shared/types.js';
+import { routeCompletion, routingStage } from './llm/routing.js';
 import { extractJson } from './agents/parse.js';
 import type { CompletionRequest, CompletionResult, ImagePart } from './llm/provider.js';
 import {
@@ -66,6 +67,7 @@ export function getDefaultModel(): string {
   }
   if (hasProvider('nvidia')) return NVIDIA_DEFAULT_MODEL;
   if (hasProvider('gemini')) return configuredGemini || 'gemini-4-hydrogen';
+  if (listProviderIds().length) return 'auto';
   return configuredNvidia || configuredGemini || NVIDIA_DEFAULT_MODEL;
 }
 
@@ -95,6 +97,7 @@ export function getDefaultModelForAgent(agentId: AgentId): string {
   }
   if (hasProvider('nvidia')) return NVIDIA_AGENT_DEFAULTS[agentId];
   if (hasProvider('gemini')) return GEMINI_AGENT_DEFAULTS[agentId];
+  if (listProviderIds().length) return 'auto';
   return NVIDIA_AGENT_DEFAULTS[agentId];
 }
 
@@ -261,7 +264,6 @@ export async function generateText(options: TextGenerationOptions): Promise<stri
   if (options.signal?.aborted) {
     throw new DOMException('Request aborted', 'AbortError');
   }
-  const effectiveSpec = resolveCompletionSpec(options.model, options);
   const userMsg = buildUserPayload(options.prompt, options.attachments);
   const request: Omit<CompletionRequest, 'model'> = {
     messages: [
@@ -272,6 +274,18 @@ export async function generateText(options: TextGenerationOptions): Promise<stri
     maxTokens: options.maxTokens,
     signal: options.signal,
   };
+  if (routingStage.getStore()) {
+    const result = await routeCompletion({
+      model: options.model,
+      auto: options.autoFallback ?? !options.model,
+      hasImages: Boolean(userMsg.images?.length),
+      signal: options.signal,
+    }, () => request);
+    options.onUsage?.(result.usage);
+    return result.text;
+  }
+
+  const effectiveSpec = resolveCompletionSpec(options.model, options);
   let result: CompletionResult;
   try {
     result = await completeWith(effectiveSpec, request);
@@ -316,42 +330,48 @@ export interface StructuredGeminiOptions<T> extends AutoRecoveryOptions {
 export async function generateStructuredJson<T>(
   options: StructuredGeminiOptions<T>
 ): Promise<T> {
-  let effectiveSpec = resolveCompletionSpec(options.model, options);
-  let provider = parseModelSpec(effectiveSpec).provider;
+  const routed = Boolean(routingStage.getStore());
+  let effectiveSpec = routed ? '' : resolveCompletionSpec(options.model, options);
+  let provider = effectiveSpec ? parseModelSpec(effectiveSpec).provider : '';
   const maxRetries = options.maxRetries ?? 2;
   let lastError: Error | null = null;
   let autoFallbackAttempted = false;
+  const avoid = new Set<string>();
+  let responseModel: string | undefined;
   const isPrdSchema = (options.zodSchema as unknown) === PrdArtifactSchema;
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     if (options.signal?.aborted) {
       throw new DOMException('Request aborted', 'AbortError');
     }
+    responseModel = undefined;
     try {
       const retryHint =
         attempt > 0 && lastError
           ? `\n\nPREVIOUS OUTPUT FAILED VALIDATION WITH ERROR:\n${lastError.message}\nReturn strictly valid JSON matching the exact schema.`
           : '';
 
-      const systemContent =
-        provider === 'nvidia'
-          ? `${options.systemInstruction}\n\nRespond ONLY with a valid JSON object matching the requested schema.`
-          : options.systemInstruction;
-
       const userMsg = buildUserPayload(`${options.prompt}${retryHint}`, options.attachments);
-
-      const result = await completeWith(effectiveSpec, {
+      const request = (providerId: string, structured?: boolean): Omit<CompletionRequest, 'model'> => ({
         messages: [
-          { role: 'system', content: systemContent },
+          { role: 'system', content: providerId === 'gemini' ? options.systemInstruction :
+            `${options.systemInstruction}\n\nRespond ONLY with a valid JSON object matching the requested schema.` },
           { role: 'user', content: userMsg.content, images: userMsg.images },
         ],
         temperature: options.temperature,
         maxTokens: options.maxTokens,
         signal: options.signal,
-        responseMimeType: 'application/json',
-        responseSchema: provider === 'gemini' ? options.responseSchema : undefined,
+        responseMimeType: structured === false ? undefined : 'application/json',
+        responseSchema: providerId === 'gemini' ? options.responseSchema : undefined,
       });
+      const result = routed
+        ? await routeCompletion({
+          model: options.model, auto: options.autoFallback ?? !options.model,
+          hasImages: Boolean(userMsg.images?.length), signal: options.signal, avoid,
+        }, (model) => request(model.provider, model.structured))
+        : await completeWith(effectiveSpec, request(provider));
 
+      responseModel = result.routedModel;
       options.onUsage?.(result.usage);
 
       const jsonText = extractJsonText(result.text);
@@ -391,7 +411,8 @@ export async function generateStructuredJson<T>(
       return validated;
     } catch (err) {
       lastError = err instanceof Error ? err : new Error(String(err));
-      if (/timed out after \d+ ms/i.test(lastError.message)) {
+      if (routed && /^No (suitable|discovered) model|^Model .* was not discovered/.test(lastError.message)) throw lastError;
+      if (!routed && /timed out after \d+ ms/i.test(lastError.message)) {
         const fallback = !autoFallbackAttempted && !options.signal?.aborted
           ? recoverTimedOutModel(effectiveSpec, options)
           : undefined;
@@ -407,6 +428,9 @@ export async function generateStructuredJson<T>(
         throw lastError;
       }
       if (attempt < maxRetries) {
+        if (routed && options.autoFallback && responseModel) {
+          avoid.add(responseModel);
+        }
         await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
       }
     }

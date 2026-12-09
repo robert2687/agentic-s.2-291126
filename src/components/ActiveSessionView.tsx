@@ -24,6 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import { formatProjectUsage } from '../lib/projectUsage';
+import type { GenerationStage } from '../../shared/quality';
 import type { AgentId, AgentStatus } from '../../shared/types';
 import { cn } from '../lib/utils';
 import { toProjectFiles } from '../services/webcontainer';
@@ -44,15 +45,21 @@ const CodeEditorPanel = lazy(async () => ({
   default: (await import('./CodeEditorPanel')).CodeEditorPanel,
 }));
 
-const PIPELINE_STEPS: Array<{ id: AgentId; label: string }> = [
-  { id: 'planner', label: 'Planner' },
-  { id: 'designer', label: 'Visual Designer' },
+const PIPELINE_STEPS: Array<{ id: GenerationStage; label: string }> = [
+  { id: 'planner', label: 'Product Planner' },
+  { id: 'designer', label: 'Design Director' },
   { id: 'architect', label: 'Architect' },
-  { id: 'coder', label: 'Coder' },
-  { id: 'patcher', label: 'Patcher' },
+  { id: 'components', label: 'Component Specialist' },
+  { id: 'backend', label: 'Backend Engineer' },
+  { id: 'coder', label: 'Frontend Engineer' },
+  { id: 'validator', label: 'Build Validator' },
+  { id: 'patcher', label: 'Automated Repair' },
+  { id: 'functional-qa', label: 'Functional QA' },
+  { id: 'visual-qa', label: 'Visual QA' },
+  { id: 'optimization', label: 'Optimization' },
 ];
 
-const AGENT_LOG_COLOR: Record<AgentId, string> = {
+const AGENT_LOG_COLOR: Partial<Record<GenerationStage, string>> = {
   planner: 'text-sky-400',
   designer: 'text-violet-400',
   architect: 'text-amber-400',
@@ -340,6 +347,12 @@ export function ActiveSessionView() {
                   </span>
                 </div>
                 <p className="text-slate-300 leading-relaxed">{ev.message}</p>
+                {ev.model && (
+                  <p className="break-all font-mono text-[10px] text-slate-400">
+                    {ev.model}{ev.attempt ? ` · Attempt ${ev.attempt}` : ''}
+                    {ev.durationMs !== undefined ? ` · ${(ev.durationMs / 1000).toFixed(1)}s` : ''}
+                  </p>
+                )}
                 {ev.filesChanged.length > 0 && (
                   <div className="pt-1 flex flex-wrap gap-1 text-[10px] font-mono text-slate-400">
                     {ev.filesChanged.map((f) => (
@@ -544,6 +557,12 @@ export function ActiveSessionView() {
     </div>
   );
 
+  const runStatus = isPipelineRunning ? 'Generating' : activeProject.status === 'Error' ? 'Build error'
+    : activeProject.quality && activeProject.quality.verdict !== 'passed' ? 'Needs review' : activeProject.status;
+  const lastModel = [...activeProject.logs].reverse().find((event) => event.model && event.agent === currentAgent);
+  const pipelineSteps = PIPELINE_STEPS.filter(({ id }) =>
+    isPipelineRunning || agentStatuses[id] || ['planner', 'designer', 'architect', 'coder', 'patcher'].includes(id)
+  );
   const statusInfoNode = (
     <>
       <span
@@ -557,16 +576,21 @@ export function ActiveSessionView() {
         )}
       >
         <Activity className="w-3 h-3" />
-        {isPipelineRunning ? 'Building' : activeProject.status === 'Error' ? 'Error' : 'Running'}
+        {runStatus}
       </span>
       <span className="inline-flex items-center gap-1 text-slate-400">
         <Bot className="w-3 h-3 text-blue-400" />
-        {currentAgent ?? 'Idle'}
+        {PIPELINE_STEPS.find((step) => step.id === currentAgent)?.label ?? 'Idle'}
       </span>
       <span className="hidden sm:inline-flex items-center gap-1 font-mono tabular-nums text-slate-400">
         <Coins className="w-3 h-3 text-slate-500" />
         {formatProjectUsage(activeProject.usage)}
       </span>
+      {lastModel?.model && (
+        <span className="hidden max-w-48 truncate font-mono text-slate-400 lg:inline" title={lastModel.model}>
+          {lastModel.model}
+        </span>
+      )}
       {activeProject.revision && pendingProjectChanges === 0 && (
         <span className="hidden sm:inline-flex items-center gap-1 text-slate-400">
           <CheckCircle2 className="w-3 h-3 text-emerald-500" />
@@ -609,7 +633,7 @@ export function ActiveSessionView() {
                     : 'success'
               }
             >
-              {isPipelineRunning ? 'Building' : 'Running'}
+              {runStatus}
             </Badge>
           </div>
 
@@ -700,7 +724,7 @@ export function ActiveSessionView() {
       {/* Agent Pipeline Stepper (hidden in Zen Mode) */}
       {!zen && (
         <div className="px-4 py-2.5 bg-slate-900/60 border-b border-slate-800 flex items-center gap-2 overflow-x-auto shrink-0">
-          {PIPELINE_STEPS.map((step, idx) => {
+          {pipelineSteps.map((step, idx) => {
             const st = agentStatuses[step.id] ?? 'idle';
             return (
               <React.Fragment key={step.id}>
@@ -720,7 +744,7 @@ export function ActiveSessionView() {
                   <span className="font-medium">{step.label}</span>
                   <span className="text-[10px] font-mono opacity-75">{st}</span>
                 </div>
-                {idx < PIPELINE_STEPS.length - 1 && (
+                {idx < pipelineSteps.length - 1 && (
                   <span className="text-slate-700 text-xs shrink-0">→</span>
                 )}
               </React.Fragment>

@@ -59,32 +59,35 @@ export class GeminiProvider implements LLMProvider {
       config.abortSignal = req.signal;
     }
 
-    const response = await this.ai.models.generateContent({
-      model: req.model,
-      contents,
-      config,
-    });
-
-    return {
-      text: response.text ?? '',
-      usage: response.usageMetadata
-        ? {
-            inputTokens: response.usageMetadata.promptTokenCount ?? 0,
-            outputTokens: response.usageMetadata.candidatesTokenCount ?? 0,
-            totalTokens: response.usageMetadata.totalTokenCount ?? 0,
-          }
-        : undefined,
-    };
+    const payload = { model: req.model, contents, config };
+    const stream = await this.ai.models.generateContentStream(payload);
+    let text = '';
+    let usage: CompletionResult['usage'];
+    for await (const chunk of stream) {
+      if (chunk.text) {
+        text += chunk.text;
+        req.onDelta?.(chunk.text);
+      }
+      if (chunk.usageMetadata) {
+        usage = {
+          inputTokens: chunk.usageMetadata.promptTokenCount ?? 0,
+          outputTokens: chunk.usageMetadata.candidatesTokenCount ?? 0,
+          totalTokens: chunk.usageMetadata.totalTokenCount ?? 0,
+        };
+      }
+    }
+    if (!text.trim()) throw new Error('Provider returned empty content');
+    return { text, usage };
   }
 
-  async listModels(): Promise<string[]> {
-    return [
-      'gemini-4-hydrogen',
-      'gemini-4-neon',
-      'gemini-4-carbon',
-      'gemini-2.5-pro',
-      'gemini-2.5-flash',
-      'gemini-3.1-pro-preview',
-    ];
+  async listModels(signal?: AbortSignal): Promise<string[]> {
+    const pager = await this.ai.models.list({ config: { pageSize: 100, abortSignal: signal } });
+    const ids: string[] = [];
+    for await (const model of pager) {
+      if (model.name?.includes('gemini-') && model.supportedActions?.includes('generateContent')) {
+        ids.push(model.name.replace(/^models\//, ''));
+      }
+    }
+    return ids;
   }
 }

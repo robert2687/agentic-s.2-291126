@@ -5,6 +5,9 @@ export type Files = Record<string, string>;
 /** Packages the Planner/Architect may request. Anything else is dropped for safe bundling. */
 export const ALLOWED_DEPS: Record<string, string> = {
   'lucide-react': '^0.460.0',
+  motion: '^12.23.24',
+  recharts: '^3.11.3',
+  'react-is': '^18.3.1',
   zustand: '^5.0.0',
   clsx: '^2.1.1',
   'tailwind-merge': '^3.7.1',
@@ -61,6 +64,7 @@ export function baseTemplate(options?: {
   title?: string;
   extraDeps?: Record<string, string>;
   entryExt?: 'tsx' | 'jsx';
+  backend?: boolean;
 }): ProjectFile[] {
   const safeTitle = escapeHtmlTitle(options?.title?.trim() || 'Generated App');
   const slug =
@@ -96,6 +100,7 @@ export function baseTemplate(options?: {
           scripts: {
             dev: 'vite --host',
             build: 'vite build',
+            ...(options?.backend ? { start: 'node server/index.mjs' } : {}),
           },
           dependencies: deps,
           devDependencies: {
@@ -116,9 +121,9 @@ export function baseTemplate(options?: {
       content: `import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { fileURLToPath, URL } from "node:url";
-
+${options?.backend ? 'import { projectApi } from "./server/api.mjs";\n' : ''}
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react()${options?.backend ? ', projectApi()' : ''}],
   resolve: {
     alias: {
       "@": fileURLToPath(new URL("./src", import.meta.url)),

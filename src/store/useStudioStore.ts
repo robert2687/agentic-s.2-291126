@@ -1,3 +1,5 @@
+import { isGenerationAsset } from '../../shared/projectAssets';
+import type { GenerationMode, GenerationStage } from '../../shared/quality';
 import { create } from 'zustand';
 import { AUTO_MODEL_ID } from '../../shared/types';
 import type {
@@ -86,7 +88,7 @@ export const AVAILABLE_MODELS = [
   },
 ];
 
-const DEFAULT_AGENT_STATUSES: Record<AgentId, AgentStatus> = {
+const DEFAULT_AGENT_STATUSES: Partial<Record<GenerationStage, AgentStatus>> = {
   planner: 'idle',
   designer: 'idle',
   architect: 'idle',
@@ -100,7 +102,6 @@ let patchCooldownUntil = 0;
 
 function mergeProviderModels(
   providerMap: Record<string, string[]> | null | undefined,
-  defaultModel?: string,
   providers?: string[]
 ): Array<{ id: string; label: string }> {
   // Only advertise models whose provider is configured on the server.
@@ -111,6 +112,10 @@ function mergeProviderModels(
   };
   for (const m of AVAILABLE_MODELS) {
     const provider = getModelProvider(m.id);
+    if (m.id !== AUTO_MODEL_ID && providerMap) {
+      const raw = m.id.includes(':') ? m.id.slice(m.id.indexOf(':') + 1) : m.id;
+      if (!providerMap[provider]?.includes(raw)) continue;
+    }
     if (m.id !== AUTO_MODEL_ID && available && !available.has(provider)) continue;
     add(m.id, m.label);
   }
@@ -128,9 +133,6 @@ function mergeProviderModels(
       }
     }
   }
-  if (defaultModel && !merged.has(defaultModel)) {
-    merged.set(defaultModel, `Server default · ${defaultModel}`);
-  }
   return Array.from(merged.entries()).map(([id, label]) => ({ id, label }));
 }
 
@@ -142,17 +144,9 @@ function getModelProvider(model: string): string {
 
 function resolveDefaultModel(
   preferredModel: string,
-  providers: string[] | undefined,
   availableModels: Array<{ id: string; label: string }>
 ): string {
-  if (preferredModel === AUTO_MODEL_ID) return AUTO_MODEL_ID;
-  if (!providers?.length || providers.includes(getModelProvider(preferredModel))) {
-    return preferredModel;
-  }
-  return (
-    availableModels.find((model) => providers.includes(getModelProvider(model.id)))?.id ??
-    preferredModel
-  );
+  return availableModels.some((model) => model.id === preferredModel) ? preferredModel : AUTO_MODEL_ID;
 }
 
 export interface StudioProblem {
@@ -217,8 +211,8 @@ interface StudioStore {
   projects: ProjectState[];
   activeProjectId: string | null;
   agents: AgentConfig[];
-  agentStatuses: Record<AgentId, AgentStatus>;
-  currentAgent: AgentId | null;
+  agentStatuses: Partial<Record<GenerationStage, AgentStatus>>;
+  currentAgent: GenerationStage | null;
   isPipelineRunning: boolean;
   pipelineError: string | null;
 
@@ -275,7 +269,8 @@ interface StudioStore {
     prompt: string,
     stack: string[],
     model?: string,
-    attachments?: Array<Attachment | AttachmentPayload>
+    attachments?: Array<Attachment | AttachmentPayload>,
+    qualityMode?: GenerationMode
   ) => Promise<void>;
   refineActiveApp: (
     refinementPrompt: string,
@@ -575,13 +570,12 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
       const capabilities = caps.value;
       const availableModels = mergeProviderModels(
         models.status === 'fulfilled' ? models.value : {},
-        capabilities.defaultModel,
         capabilities.providers
       );
       set({
         capabilities,
         availableModels,
-        defaultModel: resolveDefaultModel(getPreferredModel(), capabilities.providers, availableModels),
+        defaultModel: resolveDefaultModel(getPreferredModel(), availableModels),
       });
     }
   },
@@ -589,7 +583,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
   openProject: (projectId) => {
     const project = get().projects.find((p) => p.id === projectId);
     if (!project) return;
-    const statuses: Record<AgentId, AgentStatus> = { ...DEFAULT_AGENT_STATUSES };
+    const statuses: Partial<Record<GenerationStage, AgentStatus>> = { ...DEFAULT_AGENT_STATUSES };
     for (const ev of project.logs) {
       statuses[ev.agent] = ev.status;
     }
@@ -1041,7 +1035,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
     void get().syncProjects();
   },
 
-  generateApp: async (prompt, stack, modelOverride, attachments) => {
+  generateApp: async (prompt, stack, modelOverride, attachments, qualityMode = 'professional') => {
     const model = modelOverride || get().defaultModel;
     const projectId = `proj-${crypto.randomUUID()}`;
     const now = new Date().toISOString();
@@ -1116,7 +1110,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
         cleanAttachments?.length ? ` (${cleanAttachments.length} attachment(s))` : ''
       }...`
     );
-    get().appendOutputLine(`Started multi-agent generation pipeline (${model}).`);
+    get().appendOutputLine(`Started ${qualityMode} generation (${model}).`);
 
     activePipelineAbort?.abort();
     const abort = new AbortController();
@@ -1129,7 +1123,9 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
           prompt: effectivePrompt,
           stack,
           model,
+          qualityMode,
           attachments: cleanAttachments,
+          projectAssets: localAssetFiles.filter(isGenerationAsset),
           agentOverrides,
         },
         (event) => {
@@ -1156,11 +1152,14 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
       const editedFiles = currentDraft.files.filter((file) =>
         initialFiles.get(file.path) !== file.content
       );
-      const needsSave = localAssetFiles.length > 0 || editedFiles.length > 0 || currentDraft.model !== model;
+      const unbundledAssets = localAssetFiles.filter((file) =>
+        !completed.files.some((saved) => saved.path === file.path && saved.content === file.content)
+      );
+      const needsSave = unbundledAssets.length > 0 || editedFiles.length > 0 || currentDraft.model !== model;
       let finalCompleted = completed;
       if (needsSave) {
         const mergedMap = new Map<string, ProjectFile>(completed.files.map((f) => [f.path, f]));
-        for (const file of [...localAssetFiles, ...editedFiles]) {
+        for (const file of [...unbundledAssets, ...editedFiles]) {
           mergedMap.set(file.path, file);
         }
         const filesWithAssets = Array.from(mergedMap.values());
@@ -1196,6 +1195,10 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
       if (finalCompleted.status === 'Error') {
         const detail = `Generation saved with build errors: "${finalCompleted.name}" (${fileCount}).`;
         get().appendTerminalLine(`\x1b[31m[build error]\x1b[0m ${detail}`);
+        get().appendOutputLine(detail);
+      } else if (finalCompleted.quality?.verdict && finalCompleted.quality.verdict !== 'passed') {
+        const detail = `Build passed. Review the functional and visual results in Tests for "${finalCompleted.name}".`;
+        get().appendTerminalLine(`\x1b[33m[review]\x1b[0m ${detail}`);
         get().appendOutputLine(detail);
       } else {
         get().appendTerminalLine(
@@ -1283,6 +1286,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
           projectId: active.id,
           refinementPrompt: effectiveRefinePrompt,
           model: active.model,
+          qualityMode: active.quality?.mode,
           currentFiles: textFiles,
           prd: active.prd,
           attachments: cleanAttachments,
@@ -1400,6 +1404,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
           files: textFiles,
           retryCount: active.retryCount,
           model: active.model,
+          qualityMode: active.quality?.mode,
         },
         (event) => {
           get().appendTerminalLine(

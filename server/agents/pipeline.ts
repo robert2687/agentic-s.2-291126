@@ -1,5 +1,12 @@
 import { Annotation, END, START, StateGraph } from '@langchain/langgraph';
 import crypto from 'crypto';
+import { z } from 'zod';
+import { DesignPaletteSchema, VisualDirectionSchema, projectFingerprint, type GenerationMode, type GenerationStage, type QualityReport } from '../../shared/quality.js';
+import { getEnvironmentValue } from '../llm/registry.js';
+import { routingStage } from '../llm/routing.js';
+import { reviewProject } from '../qa/review.js';
+import { BackendPlanSchema, materializeBackend, type BackendPlan } from './backend.js';
+import { componentPlanSchema, components, loadComponentRegistry, materializeComponents, type ComponentPlan, type ComponentRegistry } from './components.js';
 import {
   ArchitectureArtifactSchema,
   DesignSystemArtifactSchema,
@@ -22,6 +29,7 @@ import type {
   ProjectFile,
   ProjectState,
   TokenUsage,
+  BundleResponse,
 } from '../../shared/types.js';
 import { AUTO_MODEL_ID } from '../../shared/types.js';
 import {
@@ -29,6 +37,7 @@ import {
   generateText,
   getDefaultModelForAgent,
   Type,
+  AGENT_MODEL_ENV,
 } from '../gemini.js';
 import { bundleProjectFiles, repairRelativeImports } from '../previewBundler.js';
 import { studioStore } from '../store.js';
@@ -41,7 +50,7 @@ export type EventEmitterFn = (event: AgentEvent) => void;
 type ResolvedAgentConfig = AgentConfig & { autoFallback: boolean };
 
 function makeEvent(
-  agent: AgentId,
+  agent: GenerationStage,
   status: AgentStatus,
   message: string,
   filesChanged: string[] = []
@@ -100,7 +109,7 @@ function applyPatchesToFiles(
 
   for (const patch of patchOutput.patches) {
     const cleanPath = patch.path.trim().replace(/^\.?\//, '');
-    if (!isSafePath(cleanPath)) continue;
+    if (!isSafePath(cleanPath) || /^src\/lib\/api[.-]/.test(cleanPath)) continue;
     const existing = fileMap.get(cleanPath);
     if (existing && patch.search && existing.content.includes(patch.search)) {
       existing.content = existing.content.replace(patch.search, patch.replace);
@@ -112,7 +121,7 @@ function applyPatchesToFiles(
   if (Array.isArray(patchOutput.updatedFiles)) {
     for (const updated of patchOutput.updatedFiles) {
       const cleanPath = updated.path.trim().replace(/^\.?\//, '');
-      if (!isSafePath(cleanPath)) continue;
+      if (!isSafePath(cleanPath) || /^src\/lib\/api[.-]/.test(cleanPath)) continue;
       fileMap.set(cleanPath, { ...updated, path: cleanPath });
       changedPaths.add(cleanPath);
     }
@@ -127,7 +136,11 @@ function applyPatchesToFiles(
 function mergeGeneratedWithTemplate(
   parsedMap: Record<string, string>,
   title?: string,
-  requestedDeps?: Record<string, string>
+  requestedDeps?: Record<string, string>,
+  plan?: ComponentPlan,
+  backend?: BackendPlan,
+  design?: DesignSystemArtifact,
+  registry: ComponentRegistry = components
 ): ProjectFile[] {
   const safeExtraDeps: Record<string, string> = {};
   if (requestedDeps) {
@@ -138,9 +151,20 @@ function mergeGeneratedWithTemplate(
     }
   }
 
+  const curated = materializeComponents(plan, registry);
+  for (const name of curated.dependencies) safeExtraDeps[name] = ALLOWED_DEPS[name];
+  if (safeExtraDeps.recharts) safeExtraDeps['react-is'] = ALLOWED_DEPS['react-is'];
+
   const entryExt = parsedMap['src/App.jsx'] && !parsedMap['src/App.tsx'] ? 'jsx' : 'tsx';
-  const templateFiles = baseTemplate({ title, extraDeps: safeExtraDeps, entryExt });
+  const templateFiles = baseTemplate({ title, extraDeps: safeExtraDeps, entryExt, backend: Boolean(backend) });
   const fileMap = new Map<string, ProjectFile>(templateFiles.map((f) => [f.path, f]));
+  const stylesheet = fileMap.get('src/index.css');
+  if (stylesheet && design) {
+    stylesheet.content += designTokens(design);
+  }
+  for (const file of [...curated.files, ...(backend ? materializeBackend(backend) : [])]) {
+    fileMap.set(file.path, file);
+  }
 
   for (const [filePath, content] of Object.entries(SHADCN_FILES)) {
     if (!isSafePath(filePath)) continue;
@@ -152,7 +176,8 @@ function mergeGeneratedWithTemplate(
   }
 
   for (const [filePath, content] of Object.entries(parsedMap)) {
-    if (!isSafePath(filePath)) continue;
+    if (!isSafePath(filePath) || (filePath !== 'src/App.tsx' && filePath !== 'src/App.jsx' &&
+      (!filePath.startsWith('src/') || fileMap.has(filePath)))) continue;
     fileMap.set(filePath, {
       path: filePath,
       language: inferLanguage(filePath),
@@ -163,12 +188,75 @@ function mergeGeneratedWithTemplate(
   return Array.from(fileMap.values());
 }
 
+function designTokens(design: DesignSystemArtifact) {
+  function channels(color: string) {
+    const hex = color.slice(1);
+    const [r, g, b] = [0, 2, 4].map((index) => parseInt(hex.slice(index, index + 2), 16) / 255);
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    const delta = max - min;
+    const lightness = (max + min) / 2;
+    const hue = !delta ? 0 : max === r ? (g - b) / delta : max === g ? (b - r) / delta + 2 : (r - g) / delta + 4;
+    const saturation = delta ? delta / (1 - Math.abs(2 * lightness - 1)) : 0;
+    return `${Math.round((hue * 60 + 360) % 360)} ${Math.round(saturation * 100)}% ${Math.round(lightness * 100)}%`;
+  }
+  function foreground(hex: string) {
+    const channels = hex.slice(1).match(/../g)?.map((pair) => {
+      const value = Number.parseInt(pair, 16) / 255;
+      return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+    }) ?? [0, 0, 0];
+    const luminance = channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722;
+    return luminance > 0.179 ? '0 0% 6%' : '0 0% 100%';
+  }
+  function colorRule(selector: string, value: DesignSystemArtifact['palette']) {
+    const palette = DesignPaletteSchema.safeParse(value);
+    if (!palette.success) return '';
+    const { background, surface, text, primary, accent } = palette.data;
+    const tokens = {
+      background: channels(background), foreground: channels(text),
+      card: channels(surface), 'card-foreground': channels(text),
+      primary: channels(primary), 'primary-foreground': foreground(primary),
+      ring: channels(primary), accent: channels(accent), 'accent-foreground': foreground(accent),
+    };
+    return `${selector} {
+${Object.entries(tokens).map(([key, channels]) => `  --${key}: ${channels};`).join('\n')}
+}`;
+  }
+  const fonts = [design.typography.bodyFont, design.typography.displayFont, design.typography.monoFont];
+  const families = fonts.map((font, index) => {
+    const fallback = ['system-ui, sans-serif', 'system-ui, sans-serif', 'ui-monospace, monospace'][index];
+    return /^[a-z0-9][a-z0-9 -]{0,50}$/i.test(font) ? `"${font}", ${fallback}` : fallback;
+  });
+  const alternate = design.direction?.themePalettes?.map(({ scheme, palette }) =>
+    colorRule(`.${scheme}, [data-theme="${scheme}"]`, palette)
+  ).join('\n') ?? '';
+  return `
+${colorRule(':root', design.palette)}
+${alternate}
+:root {
+  --studio-body-font: ${families[0]};
+  --studio-display-font: ${families[1]};
+  --studio-mono-font: ${families[2]};
+}
+body { font-family: var(--studio-body-font); }
+h1, h2, h3 { font-family: var(--studio-display-font); }
+code, pre { font-family: var(--studio-mono-font); }
+`;
+
+}
+
 const PipelineAnnotation = Annotation.Root({
   projectId: Annotation<string>,
+  mode: Annotation<GenerationMode>,
+  componentPlan: Annotation<ComponentPlan | undefined>,
+  backend: Annotation<BackendPlan | undefined>,
+  bundle: Annotation<BundleResponse | undefined>,
+  quality: Annotation<QualityReport | undefined>,
   prompt: Annotation<string>,
   stack: Annotation<string[]>,
   model: Annotation<string>,
   attachments: Annotation<AttachmentPayload[] | undefined>,
+  projectAssets: Annotation<ProjectFile[] | undefined>,
   prd: Annotation<PrdArtifact | undefined>,
   designSystem: Annotation<DesignSystemArtifact | undefined>,
   architecture: Annotation<ArchitectureArtifact | undefined>,
@@ -192,9 +280,16 @@ function trackUsage() {
     totalTokens: 0,
     source: 'provider',
   };
+  let pricingMissing = false;
   return {
     usage,
-    onUsage(reported?: Pick<TokenUsage, 'inputTokens' | 'outputTokens' | 'totalTokens'>) {
+    onUsage(reported?: Pick<TokenUsage, 'inputTokens' | 'outputTokens' | 'totalTokens' | 'estimatedCostUsd'>) {
+      if (reported?.estimatedCostUsd === undefined) {
+        pricingMissing = true;
+        delete usage.estimatedCostUsd;
+      } else if (!pricingMissing) {
+        usage.estimatedCostUsd = (usage.estimatedCostUsd ?? 0) + reported.estimatedCostUsd;
+      }
       if (!reported) {
         usage.partial = true;
         return;
@@ -211,7 +306,8 @@ function createGraphNodes(
   overrides?: Record<string, { systemPrompt?: string; model?: string; temperature?: number }>,
   signal?: AbortSignal,
   autoFallbacks = new Map<string, string>(),
-  onUsage?: ReturnType<typeof trackUsage>['onUsage']
+  onUsage?: ReturnType<typeof trackUsage>['onUsage'],
+  registry: ComponentRegistry = components
 ) {
   const recordEvent = (state: PipelineState, event: AgentEvent): AgentEvent[] => {
     emit(event);
@@ -318,39 +414,8 @@ function createGraphNodes(
         onAutoFallback: reportAutoFallback('designer', (event) => {
           logs = [...logs, event];
         }),
-        zodSchema: DesignSystemArtifactSchema,
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            palette: {
-              type: Type.OBJECT,
-              properties: {
-                background: { type: Type.STRING },
-                surface: { type: Type.STRING },
-                primary: { type: Type.STRING },
-                accent: { type: Type.STRING },
-                text: { type: Type.STRING },
-              },
-              required: ['background', 'surface', 'primary', 'accent', 'text'],
-            },
-            typography: {
-              type: Type.OBJECT,
-              properties: {
-                displayFont: { type: Type.STRING },
-                bodyFont: { type: Type.STRING },
-                monoFont: { type: Type.STRING },
-              },
-              required: ['displayFont', 'bodyFont', 'monoFont'],
-            },
-            spacingScale: { type: Type.STRING },
-            components: { type: Type.ARRAY, items: { type: Type.STRING } },
-          },
-          required: ['palette', 'typography', 'spacingScale', 'components'],
-        },
-        // Defensive repair: NVIDIA NIM models (kimi-k3.1-pro, nemotron-*, nemotron-vl, Mistral-Large-4)
-        // may return partially-complete structured JSON despite a responseSchema. Inject defaults for any
-        // missing/invalid field *before* Zod validation so the pipeline never stops here.
-        repair: (raw) => repairDesignSystem(raw),
+        zodSchema: DesignSystemArtifactSchema.extend({ direction: VisualDirectionSchema, palette: DesignPaletteSchema }),
+        repair: state.mode === 'fast' ? (raw) => repairDesignSystem(raw) : undefined,
         onRepair: (repairs) => {
           designerRepairs = repairs;
         },
@@ -358,7 +423,9 @@ function createGraphNodes(
           state.attachments?.some((a) => a.kind === 'image')
             ? ' matching the visual style and layout of any attached reference images'
             : ''
-        }.`,
+        }.
+
+You are the Design Director. Develop a product-specific visual identity grounded in user needs and reference imagery. Use an intentional light or dark theme, meaningful hierarchy, practical breakpoints, keyboard focus, readable contrast, and restrained motion. Avoid generic blue palettes, decorative controls, repeated cards, and unmotivated effects. Return all fields in this JSON schema: ${JSON.stringify(z.toJSONSchema(DesignSystemArtifactSchema.extend({ direction: VisualDirectionSchema, palette: DesignPaletteSchema })))}.`,
       });
 
       const doneEv = makeEvent(
@@ -418,6 +485,7 @@ function createGraphNodes(
         responseSchema: {
           type: Type.OBJECT,
           properties: {
+            backendRequired: { type: Type.BOOLEAN },
             fileTree: { type: Type.ARRAY, items: { type: Type.STRING } },
             dependencies: {
               type: Type.OBJECT,
@@ -440,9 +508,9 @@ function createGraphNodes(
             },
             interfaces: { type: Type.ARRAY, items: { type: Type.STRING } },
           },
-          required: ['fileTree', 'dependencies', 'dataModels', 'interfaces'],
+          required: ['backendRequired', 'fileTree', 'dependencies', 'dataModels', 'interfaces'],
         },
-        prompt: `PRD:\n${JSON.stringify(state.prd, null, 2)}\nDesign System:\n${JSON.stringify(state.designSystem, null, 2)}\nDefine a clean modular React + Vite + TypeScript file tree. The host supplies these files: ${Object.keys(SHADCN_FILES).join(', ')}. Add any other component used by the app to the file tree. Keep runtime package imports limited to react, react-dom, and ${Object.keys(ALLOWED_DEPS).join(', ')}.`,
+        prompt: `PRD:\n${JSON.stringify(state.prd, null, 2)}\nDesign System:\n${JSON.stringify(state.designSystem, null, 2)}\nDefine a clean modular React + Vite + TypeScript file tree. Set backendRequired to true for requested persistent server data or CRUD APIs. Browser-local persistence alone does not require a backend. The host supplies these files: ${Object.keys(SHADCN_FILES).join(', ')}. Add any other component used by the app to the file tree. Keep runtime package imports limited to react, react-dom, and ${Object.keys(ALLOWED_DEPS).join(', ')}.`,
       });
 
       const doneEv = makeEvent(
@@ -480,6 +548,12 @@ No markdown fences, no prose outside <<<FILE: ...>>> blocks.`;
     const coderPrompt = `Generate the COMPLETE runnable React + TypeScript + Tailwind application modules under src/.
 Available packages: ${allowedList}. Do NOT import any other external package!
 The host supplies these files: ${Object.keys(SHADCN_FILES).join(', ')}. Any other local component you import must be included in your output.
+
+Component plan:
+${JSON.stringify(state.componentPlan)}
+Selected registry modules:
+${materializeComponents(state.componentPlan, registry).files.map((file) => file.path).join(', ')}
+${state.backend ? `Use apiRequest from "@/lib/api" for backend data. It accepts /api/<collection> for GET or POST and /api/<collection>/<id> for GET, PATCH or DELETE. POST/PATCH options are { method, body }. Wire real user interactions and render loading, empty and error states. The validated API contract is: ${JSON.stringify(state.backend)}` : ''}
 
 PRD:
 ${JSON.stringify(state.prd, null, 2)}
@@ -578,8 +652,12 @@ STRICT RULES:
       const files = mergeGeneratedWithTemplate(
         parsedMap,
         state.prd?.appName,
-        state.architecture?.dependencies
-      );
+        state.architecture?.dependencies,
+        state.componentPlan,
+        state.backend,
+        state.designSystem,
+        registry
+      ).concat(state.projectAssets ?? []);
       const changed = files.map((f) => f.path);
       const doneEv = makeEvent(
         'coder',
@@ -619,9 +697,9 @@ STRICT RULES:
       logs = [...logs, event];
     }
 
-    const bundle = await bundleProjectFiles(importRepair.files);
+    const bundle = await bundleProjectFiles(importRepair.files, { production: Boolean(state.mode), strict: Boolean(state.mode) });
     if (bundle.ok) {
-      return { files: importRepair.files, logs, buildErrors: [], escalated: false };
+      return { files: importRepair.files, logs, buildErrors: [], escalated: false, bundle };
     }
     const formattedErrors = (bundle.errors ?? []).map(
       (e) => `${e.file}:${e.line}:${e.column} - ${e.text}`
@@ -641,7 +719,7 @@ STRICT RULES:
       emit(event);
       logs = [...logs, event];
     }
-    return { files: importRepair.files, logs, buildErrors: formattedErrors, escalated };
+    return { files: importRepair.files, logs, buildErrors: formattedErrors, escalated, bundle };
   };
 
   const patcherNode = async (state: PipelineState): Promise<Partial<PipelineState>> => {
@@ -824,46 +902,144 @@ Rules: minimal changes, keep behaviour, only edit files under src/, do not add p
  */
 export async function runGenerationPipeline(params: {
   projectId?: string;
+  qualityMode?: GenerationMode;
   prompt: string;
   stack: string[];
   model?: string;
   attachments?: AttachmentPayload[];
+  projectAssets?: ProjectFile[];
   agentOverrides?: Record<string, { systemPrompt?: string; model?: string; temperature?: number }>;
   signal?: AbortSignal;
   onEvent: EventEmitterFn;
 }): Promise<ProjectState> {
   const projectId = params.projectId || `proj-${crypto.randomUUID().slice(0, 8)}`;
   const model = params.model?.trim() || AUTO_MODEL_ID;
+  const started = Date.now();
+  const mode = params.qualityMode ?? 'professional';
   const { usage, onUsage } = trackUsage();
-  const nodes = createGraphNodes(params.onEvent, params.agentOverrides, params.signal, undefined, onUsage);
+  const logs: AgentEvent[] = [];
+  const failed = new Set<string>();
+  const emit = (event: AgentEvent) => {
+    logs.push(event);
+    params.onEvent(event);
+  };
+  const labels: Record<GenerationStage, string> = {
+    planner: 'Product Planner', designer: 'Design Director', architect: 'Software Architect',
+    components: 'Component Specialist', backend: 'Backend Engineer', coder: 'Frontend Engineer',
+    validator: 'Build Validator', patcher: 'Automated Repair', 'functional-qa': 'Functional QA',
+    'visual-qa': 'Visual QA', optimization: 'Final Optimization',
+  };
+  const storedAgents = studioStore.listAgents();
+  const runStage = async <T>(stage: GenerationStage, task: () => Promise<T>): Promise<T> => {
+    params.signal?.throwIfAborted();
+    const stageStarted = Date.now();
+    const base = storedAgents.find((agent) => agent.id === stage);
+    const envVariable = base ? AGENT_MODEL_ENV[base.id] : undefined;
+    const preferred = envVariable
+      ? getEnvironmentValue(`${envVariable}_2`) ?? getEnvironmentValue(envVariable) ??
+        (base && base.model !== getDefaultModelForAgent(base.id) ? base.model : undefined)
+      : undefined;
+    emit(makeEvent(stage, 'running', `${labels[stage]} started`));
+    try {
+      const result = await routingStage.run({
+        mode, stage, failed, preferred,
+        report: (details) => emit({ ...makeEvent(stage, details.status, details.message), ...details }),
+      }, task);
+      emit({ ...makeEvent(stage, 'done', `${labels[stage]} finished`), durationMs: Date.now() - stageStarted });
+      return result;
+    } catch (error) {
+      emit({ ...makeEvent(stage, 'error', error instanceof Error ? error.message : String(error)),
+        durationMs: Date.now() - stageStarted });
+      throw error;
+    }
+  };
+  const registry = loadComponentRegistry();
+  const nodes = createGraphNodes(emit, params.agentOverrides, params.signal, undefined, onUsage, registry);
+  const wrap = (stage: GenerationStage, node: (state: PipelineState) => Promise<Partial<PipelineState>>) =>
+    (state: PipelineState) => runStage(stage, () => node(state));
 
+  const newAgentOptions = {
+    model: model === AUTO_MODEL_ID ? undefined : model,
+    autoFallback: model === AUTO_MODEL_ID,
+    signal: params.signal, onUsage,
+  };
   const graph = new StateGraph(PipelineAnnotation)
-    .addNode('planner', nodes.plannerNode)
-    .addNode('designer', nodes.designerNode)
-    .addNode('architect', nodes.architectNode)
-    .addNode('coder', nodes.coderNode)
-    .addNode('validateBuild', nodes.validateBuildNode)
-    .addNode('patcher', nodes.patcherNode)
+    .addNode('planner', wrap('planner', nodes.plannerNode))
+    .addNode('designer', wrap('designer', nodes.designerNode))
+    .addNode('architect', wrap('architect', nodes.architectNode))
+    .addNode('components', wrap('components', async (state) => ({
+      componentPlan: await generateStructuredJson({
+        ...newAgentOptions, zodSchema: componentPlanSchema(registry), maxTokens: 1800,
+        systemInstruction: 'Select a small complementary set of components that serve this application. Choose charts only for meaningful quantitative data. Use emphasis and motion sparingly. Return JSON with selected IDs and rationale.',
+        prompt: `BRIEF ${JSON.stringify(state.prd)}
+DESIGN ${JSON.stringify(state.designSystem)}
+ARCHITECTURE ${JSON.stringify(state.architecture)}
+REGISTRY ${JSON.stringify(Object.fromEntries(Object.entries(registry).map(([id, entry]) => [id, { library: entry.library, use: entry.use }])))}`,
+      }),
+    })))
+    .addNode('engineerBackend', wrap('backend', async (state) => ({
+      backend: await generateStructuredJson({
+        ...newAgentOptions, zodSchema: BackendPlanSchema, maxTokens: 4000,
+        systemInstruction: 'Design the server-side data contract for the product. The host implements persistent REST CRUD, request validation, and response errors. Declare required fields and realistic seed records. Reserve id for the host, use only string, number, or boolean fields, and do not claim integrations or authentication. Return JSON.',
+        prompt: `BRIEF ${JSON.stringify(state.prd)}
+ARCHITECTURE ${JSON.stringify(state.architecture)}
+JSON SCHEMA ${JSON.stringify(z.toJSONSchema(BackendPlanSchema))}`,
+      }),
+    })))
+    .addNode('coder', wrap('coder', nodes.coderNode))
+    .addNode('validateBuild', wrap('validator', nodes.validateBuildNode))
+    .addNode('patcher', wrap('patcher', nodes.patcherNode))
+    .addNode('reviewQuality', async (state) => {
+      if (!state.bundle?.ok) return {};
+      const reviewed = await reviewProject({
+        files: state.files, bundle: state.bundle, mode, prd: state.prd, design: state.designSystem,
+        runStage, signal: params.signal, onUsage,
+        reportProgress: (message) => emit(makeEvent('optimization', 'running', message)),
+      });
+      return runStage('optimization', async () => {
+        const bundle = { jsBytes: Buffer.byteLength(reviewed.bundle.js ?? ''),
+          cssBytes: Buffer.byteLength(reviewed.bundle.css ?? '') };
+        const skipped = reviewed.checks.some((check) => check.status === 'skipped');
+        const failedCheck = reviewed.checks.some((check) => check.status === 'failed');
+        const verdict = failedCheck ? 'failed' : skipped || (mode !== 'fast' && reviewed.visual.status !== 'passed')
+          ? 'needs-review' : 'passed';
+        emit(makeEvent('optimization', 'done', `Optimized bundle: ${bundle.jsBytes.toLocaleString()} JS bytes, ${bundle.cssBytes.toLocaleString()} CSS bytes`));
+        return {
+          files: reviewed.files,
+          quality: {
+            mode, durationMs: Date.now() - started, build: 'passed' as const,
+            checks: reviewed.checks, visual: reviewed.visual, verdict,
+            bundle, selectedComponents: state.componentPlan?.selected,
+            fingerprint: projectFingerprint(reviewed.files),
+          } satisfies QualityReport,
+        };
+      });
+    })
     .addEdge(START, 'planner')
     .addEdge('planner', 'designer')
     .addEdge('designer', 'architect')
-    .addEdge('architect', 'coder')
+    .addEdge('architect', 'components')
+    .addConditionalEdges('components', (state) => state.architecture?.backendRequired ? 'engineerBackend' : 'coder')
+    .addEdge('engineerBackend', 'coder')
     .addEdge('coder', 'validateBuild')
     .addConditionalEdges('validateBuild', (state) => {
-      if (state.buildErrors.length === 0) return END;
+      if (state.buildErrors.length === 0) return 'reviewQuality';
       if (state.escalated) return END;
-      if (state.retryCount < 3) return 'patcher';
+      if (state.retryCount < (mode === 'fast' ? 1 : 3)) return 'patcher';
       return END;
     })
     .addEdge('patcher', 'validateBuild')
+    .addEdge('reviewQuality', END)
     .compile();
 
   const finalState = await graph.invoke({
     projectId,
+    mode,
     prompt: params.prompt,
     stack: params.stack,
     model,
     attachments: params.attachments,
+    projectAssets: params.projectAssets,
     prd: undefined,
     designSystem: undefined,
     architecture: undefined,
@@ -873,19 +1049,18 @@ export async function runGenerationPipeline(params: {
     retryCount: 0,
     escalated: false,
     lastPatchResult: undefined,
-  });
+  }, { recursionLimit: 32, signal: params.signal });
 
-  const escalated =
-    finalState.buildErrors.length > 0 && (finalState.escalated || finalState.retryCount >= 3);
+  const escalated = finalState.buildErrors.length > 0;
   if (escalated) {
-    const reason =
-      finalState.retryCount >= 3
-        ? `Escalated to user after 3 Patcher retries: ${finalState.buildErrors[0]}`
-        : `Escalated to user after the Patcher made no progress: ${finalState.buildErrors[0]}`;
-    params.onEvent(
-      makeEvent('patcher', 'error', reason)
-    );
+    emit(makeEvent('patcher', 'error', `Build remains broken: ${finalState.buildErrors[0]}`));
   }
+  const quality: QualityReport = finalState.quality ?? {
+    mode, durationMs: Date.now() - started, build: 'failed', checks: [],
+    visual: { status: 'skipped', threshold: 0, attempts: 0 },
+    verdict: 'failed', selectedComponents: finalState.componentPlan?.selected,
+    fingerprint: projectFingerprint(finalState.files),
+  };
 
   const now = new Date().toISOString();
   const project: ProjectState = {
@@ -895,14 +1070,19 @@ export async function runGenerationPipeline(params: {
     prompt: params.prompt,
     stack: params.stack,
     model,
-    status: escalated ? 'Error' : 'Live',
+    status: quality.verdict === 'passed' ? 'Live' : escalated ? 'Error' : 'Ready',
+    quality,
     createdAt: now,
     updatedAt: now,
     prd: finalState.prd,
     designSystem: finalState.designSystem,
-    architecture: finalState.architecture,
+    architecture: finalState.architecture && {
+      ...finalState.architecture,
+      fileTree: finalState.files.map((file) => file.path),
+      dependencies: JSON.parse(finalState.files.find((file) => file.path === 'package.json')?.content ?? '{}').dependencies ?? {},
+    },
     files: finalState.files,
-    logs: finalState.logs,
+    logs,
     versions: [
       {
         id: `ver-${crypto.randomUUID().slice(0, 8)}`,
@@ -923,11 +1103,25 @@ export async function runGenerationPipeline(params: {
   return studioStore.upsertProject(project);
 }
 
+function maintenanceStage<T>(
+  stage: GenerationStage,
+  mode: GenerationMode,
+  failed: Set<string>,
+  emit: EventEmitterFn,
+  run: () => Promise<T>
+) {
+  return routingStage.run({
+    stage, mode, failed,
+    report: (details) => emit({ ...makeEvent(stage, details.status, details.message), ...details }),
+  }, run);
+}
+
 /**
  * Handles natural-language refinement requests on an existing project using Planner + Coder + Build validation.
  */
 export async function runRefinementPipeline(params: {
   projectId: string;
+  qualityMode?: GenerationMode;
   refinementPrompt: string;
   model?: string;
   currentFiles: ProjectFile[];
@@ -938,6 +1132,8 @@ export async function runRefinementPipeline(params: {
 }): Promise<{ files: ProjectFile[]; prd?: PrdArtifact; logs: AgentEvent[]; escalated: boolean; usage: TokenUsage }> {
   const model = params.model?.trim() || AUTO_MODEL_ID;
   const autoFallbacks = new Map<string, string>();
+  const failed = new Set<string>();
+  const mode = params.qualityMode ?? 'fast';
   const { usage, onUsage } = trackUsage();
   const plannerCfg = getAgentConfig('planner', undefined, model);
   const logs: AgentEvent[] = [];
@@ -949,7 +1145,7 @@ export async function runRefinementPipeline(params: {
 
   emit(makeEvent('planner', 'running', `Refining requirements: "${params.refinementPrompt}"`));
 
-  const updatedPrd = await generateStructuredJson({
+  const updatedPrd = await maintenanceStage('planner', mode, failed, emit, () => generateStructuredJson({
     onUsage,
     model: plannerCfg.model,
     systemInstruction: plannerCfg.systemPrompt,
@@ -981,7 +1177,7 @@ export async function runRefinementPipeline(params: {
       required: ['appName', 'tagline', 'summary', 'features', 'userFlows', 'constraints'],
     },
     prompt: `Existing PRD:\n${JSON.stringify(params.prd ?? {}, null, 2)}\n\n<user_idea>\n${params.refinementPrompt}\n</user_idea>\nUpdate the PRD cleanly.`,
-  });
+  }));
 
   emit(makeEvent('planner', 'done', `Updated PRD for "${updatedPrd.appName}".`));
   emit(makeEvent('coder', 'running', `Applying requested changes across project modules...`));
@@ -1003,7 +1199,7 @@ ${PREVIEW_STATE_RULE}`;
     .map((f) => `<<<FILE: ${f.path}>>>\n${f.content}\n<<<END>>>`)
     .join('\n\n');
 
-  const rawRefined = await generateText({
+  const rawRefined = await maintenanceStage('coder', mode, failed, emit, () => generateText({
     onUsage,
     model: coderCfg.model,
     systemInstruction: refineSystem,
@@ -1032,7 +1228,7 @@ Existing files:
 ${srcFilesText}
 
 Keep imports restricted to react, react-dom, lucide-react, clsx, tailwind-merge, zustand.`,
-  });
+  }));
 
   const parsedChanges = parseFiles(rawRefined);
   let nextFiles: ProjectFile[];
@@ -1051,7 +1247,7 @@ Keep imports restricted to react, react-dom, lucide-react, clsx, tailwind-merge,
     }
     nextFiles = Array.from(fileMap.values());
   } else {
-    const codeOut = await generateStructuredJson({
+    const codeOut = await maintenanceStage('coder', mode, failed, emit, () => generateStructuredJson({
       onUsage,
       model: coderCfg.model,
       systemInstruction: coderCfg.systemPrompt,
@@ -1090,7 +1286,7 @@ Keep imports restricted to react, react-dom, lucide-react, clsx, tailwind-merge,
         required: ['files'],
       },
       prompt: `Apply this refinement request to the existing application files.\n<user_idea>\n${params.refinementPrompt}\n</user_idea>\nUpdated PRD: ${JSON.stringify(updatedPrd, null, 2)}\n\nExisting files:\n${srcFilesText}`,
-    });
+    }));
 
     const fileMap = new Map<string, ProjectFile>(params.currentFiles.map((f) => [f.path, { ...f }]));
     changedPaths = [];
@@ -1114,6 +1310,7 @@ Keep imports restricted to react, react-dom, lucide-react, clsx, tailwind-merge,
 
   const patchOutcome = await runPatcherPipeline({
     projectId: params.projectId,
+    qualityMode: mode,
     errorMessage: (bundle.errors ?? []).map((e) => `${e.file}:${e.line} - ${e.text}`).join('\n'),
     files: nextFiles,
     retryCount: 0,
@@ -1139,6 +1336,7 @@ Keep imports restricted to react, react-dom, lucide-react, clsx, tailwind-merge,
  */
 export async function runPatcherPipeline(params: {
   projectId: string;
+  qualityMode?: GenerationMode;
   errorMessage: string;
   stackTrace?: string;
   files: ProjectFile[];
@@ -1181,8 +1379,11 @@ export async function runPatcherPipeline(params: {
     }
   );
 
+  const failed = new Set<string>();
   const patchGraph = new StateGraph(PipelineAnnotation)
-    .addNode('patcher', nodes.patcherNode)
+    .addNode('patcher', (state) => maintenanceStage(
+      'patcher', params.qualityMode ?? 'fast', failed, params.onEvent, () => nodes.patcherNode(state)
+    ))
     .addNode('validateBuild', nodes.validateBuildNode)
     .addEdge(START, 'patcher')
     .addEdge('patcher', 'validateBuild')

@@ -8,10 +8,12 @@ import { getSupabaseAdmin, hasSupabaseConfig } from './supabase.js';
 
 export { hasSupabaseConfig };
 
-const DATA_DIR = path.resolve(process.cwd(), '.data');
+function dataDir() {
+  return path.resolve(process.env.STUDIO_DATA_DIR ?? '.data');
+}
 function storePath() {
   const account = studioAccount.getStore();
-  return path.join(DATA_DIR, account ? `studio-${account}.json` : 'studio.json');
+  return path.join(dataDir(), account ? `studio-${account}.json` : 'studio.json');
 }
 
 const ACCOUNT_PROJECT_PREFIX = 'studio-account:';
@@ -99,10 +101,6 @@ export function getDefaultAgentConfigs(): AgentConfig[] {
     },
   ];
 
-  // Startup telemetry: log the provider-aware model resolved for each agent.
-  for (const c of configs) {
-    console.log(`[agents] ${c.id} -> ${c.model}`);
-  }
   return configs;
 }
 
@@ -626,8 +624,8 @@ export default function App() {
 function readDiskStore(): StudioDiskStore {
   const filename = storePath();
   try {
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
+    if (!fs.existsSync(dataDir())) {
+      fs.mkdirSync(dataDir(), { recursive: true });
     }
     if (!fs.existsSync(filename)) {
       const initial: StudioDiskStore = {
@@ -681,8 +679,8 @@ function readDiskStore(): StudioDiskStore {
 
 function writeDiskStore(data: StudioDiskStore): void {
   const filename = storePath();
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+  if (!fs.existsSync(dataDir())) {
+    fs.mkdirSync(dataDir(), { recursive: true });
   }
   const tmpPath = `${filename}.tmp`;
   fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');

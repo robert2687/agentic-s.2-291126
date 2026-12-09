@@ -1,0 +1,222 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import type { GenerationMode, GenerationStage } from '../../shared/quality.js';
+import type { CompletionRequest, CompletionResult, ModelDetails } from './provider.js';
+import { completeWith, getProvider, listProviderIds, parseModelSpec } from './registry.js';
+
+type Role = 'reasoning' | 'design' | 'coding' | 'structured' | 'vision';
+type Tier = 0 | 1 | 2;
+type ConfiguredModel = { tier: Tier; roles: Role[] };
+type Model = ModelDetails & ConfiguredModel & { provider: string; spec: string };
+type RouteEvent = {
+  model?: string; provider?: string; attempt?: number; durationMs?: number;
+  status: 'running' | 'done' | 'error'; message: string;
+};
+type RoutingStage = { mode: GenerationMode; stage: GenerationStage; report: (event: RouteEvent) => void; preferred?: string; failed: Set<string> };
+export const routingStage = new AsyncLocalStorage<RoutingStage>();
+
+const stageRoles: Record<GenerationStage, Role> = {
+  planner: 'reasoning', designer: 'design', architect: 'reasoning', components: 'structured',
+  backend: 'coding', coder: 'coding', validator: 'structured', patcher: 'coding',
+  'functional-qa': 'reasoning', 'visual-qa': 'vision', optimization: 'coding',
+};
+
+const allRoles: Role[] = ['reasoning', 'design', 'coding', 'structured', 'vision'];
+const textRoles: Role[] = ['reasoning', 'design', 'coding', 'structured'];
+function classify(provider: string, raw: ModelDetails): ConfiguredModel {
+  const name = raw.id.toLowerCase();
+  if (/(embed|rerank|tts|whisper|moderation|image-gen|^dall-e|^gpt-image|^sora|robotics|native-audio)/.test(name)) {
+    return { tier: 0, roles: [] };
+  }
+  if (provider === 'nvidia') {
+    if (/nemotron-3\.5-bolt/.test(name)) return { tier: 0, roles: textRoles };
+    if (/nemotron-3\.5-lightning/.test(name)) return { tier: 1, roles: textRoles };
+    if (/kimi-k|super-vl|gemma-4.*it/.test(name)) return { tier: 2, roles: allRoles };
+    if (/step-5|nemotron.*ultra|qwen.*coder/.test(name)) return { tier: 2, roles: textRoles };
+    if (/nano-omni/.test(name)) return { tier: 1, roles: allRoles };
+    return { tier: 0, roles: ['structured'] };
+  }
+  const flagship = /opus|fable|gemini.*pro|gpt-[56](?:\.[\d.]+)?(?:$|[-:]|\b)|gpt-4\.1|o[134](?:$|-)/.test(name);
+  const mid = /sonnet|gemini.*flash|gpt-4o|devstral|deepseek|qwen.*coder|mistral-large/.test(name);
+  const lightweight = /mini|nano|lite|haiku|bolt/.test(name);
+  const vision = raw.vision ?? (provider === 'anthropic' ? /^claude-/.test(name) :
+    provider === 'gemini' || (provider === 'openai' && /^gpt-(4o|4\.1|5|6)/.test(name)));
+  const tier = lightweight ? 0 : flagship ? 2 : mid ? 1 : 0;
+  return { tier, roles: vision ? allRoles : tier > 0 ? textRoles : ['structured'] };
+}
+
+const catalogs = new Map<string, { owner: object; expires: number; models: Model[] }>();
+const loading = new Map<string, { owner: object; promise: Promise<Model[]> }>();
+const health = new Map<string, { failures: number; unhealthyUntil: number; latency?: number; state: 'healthy' | 'unavailable' | 'degraded' }>();
+
+function getConfiguration(): { models: Record<string, ConfiguredModel>; priorities: Record<string, string[]> } {
+  function json(name: string) {
+    const value = process.env[name];
+    const parsed: unknown = value ? JSON.parse(value) : {};
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error(`${name} must be a JSON object`);
+    return Object.entries(parsed);
+  }
+  const models: Record<string, ConfiguredModel> = Object.create(null);
+  for (const [key, value] of json('STUDIO_MODEL_CAPABILITIES')) {
+    if (!value || ![0, 1, 2].includes(value.tier) || !Array.isArray(value.roles) ||
+      !value.roles.length || !value.roles.every((role: Role) => allRoles.includes(role))) {
+      throw new Error(`Invalid model capability entry for ${key}`);
+    }
+    models[key] = value;
+  }
+  const priorities: Record<string, string[]> = Object.create(null);
+  for (const [key, value] of json('STUDIO_MODEL_PRIORITIES')) {
+    if (!Array.isArray(value) || !value.every((spec) => typeof spec === 'string' && spec.includes(':'))) {
+      throw new Error(`Invalid model priority entry for ${key}`);
+    }
+    priorities[key] = value;
+  }
+  return { models, priorities };
+}
+
+export async function discoverModels() {
+  const entries = await Promise.all(listProviderIds().map(async (provider) => {
+    const owner = getProvider(provider);
+    const cached = catalogs.get(provider);
+    if (cached?.owner === owner && cached.expires > Date.now()) return [provider, cached.models] as const;
+    const pending = loading.get(provider);
+    if (pending?.owner === owner) return [provider, await pending.promise] as const;
+
+    const promise = (async () => {
+      try {
+        const signal = AbortSignal.timeout(6000);
+        const items: ModelDetails[] = owner.listModelDetails
+          ? await owner.listModelDetails(signal)
+          : ((await owner.listModels?.(signal)) ?? []).map((id) => ({ id }));
+        const { models: overrides } = getConfiguration();
+        const models = items.map((item) => {
+          const spec = `${provider}:${item.id}`;
+          return { ...item, provider, spec, ...(overrides[spec] ?? classify(provider, item)) };
+        }).filter((model) => model.roles.length);
+        catalogs.set(provider, { owner, expires: Date.now() + 5 * 60_000, models });
+        if (!health.has(provider)) health.set(provider, { state: 'healthy', failures: 0, unhealthyUntil: 0 });
+        return models;
+      } catch {
+        health.set(provider, { state: 'unavailable', failures: 0, unhealthyUntil: 0 });
+        const models = cached?.owner === owner ? cached.models : [];
+        catalogs.set(provider, { owner, expires: Date.now() + 15_000, models });
+        return models;
+      } finally {
+        loading.delete(provider);
+      }
+    })();
+    loading.set(provider, { owner, promise });
+    return [provider, await promise] as const;
+  }));
+  return Object.fromEntries(entries);
+}
+
+export function providerHealth() {
+  return Object.fromEntries(listProviderIds().map((id) => {
+    const state = health.get(id);
+    return [id, { state: state?.state ?? 'unknown', latencyMs: state?.latency }];
+  }));
+}
+
+const preferred: Record<Role, RegExp> = {
+  reasoning: /ultra|opus|gemini.*pro|step-5|gpt-5/,
+  design: /gemini.*pro|sonnet|opus|kimi|super-vl/,
+  coding: /codex|claude.*(opus|sonnet)|kimi|ultra|coder|gpt-5/,
+  structured: /bolt|lightning|flash|gpt.*mini|haiku/,
+  vision: /gemini.*pro|kimi|opus|sonnet|super-vl/,
+};
+
+function normalizeSpec(raw: string) {
+  const { provider, model } = parseModelSpec(raw);
+  return `${provider}:${model.replace(/^models\//, '')}`;
+}
+
+export async function routeCompletion(
+  options: { model?: string; auto: boolean; hasImages: boolean; signal?: AbortSignal; avoid?: Set<string> },
+  request: (model: Model) => Omit<CompletionRequest, 'model'>
+): Promise<CompletionResult> {
+  const stage = routingStage.getStore();
+  if (!stage) throw new Error('Model routing requires a generation stage');
+  options.signal?.throwIfAborted();
+  const configured = getConfiguration().priorities;
+  const discovered = Object.values(await discoverModels()).flat();
+  options.signal?.throwIfAborted();
+  const role = stageRoles[stage.stage];
+  const requiredVision = options.hasImages || role === 'vision';
+  const explicit = !options.auto && options.model ? normalizeSpec(options.model) : undefined;
+  const priorities = [...(configured[`${stage.mode}.${stage.stage}`] ?? configured[stage.stage] ?? configured[role] ?? [])];
+  if (stage.preferred && stage.preferred !== 'auto') priorities.push(normalizeSpec(stage.preferred));
+  const minTier = stage.mode === 'fast' ? 0 : 1;
+  const ordered = discovered.filter((model) =>
+    (!requiredVision || model.roles.includes('vision')) &&
+    model.roles.includes(role) &&
+    (explicit ? model.spec === explicit : model.tier >= minTier && !stage.failed.has(model.spec))
+  ).sort((a, b) => {
+    const priority = (model: Model) => priorities.includes(model.spec) ? priorities.indexOf(model.spec) : Infinity;
+    const pa = priority(a);
+    const pb = priority(b);
+    if (pa !== pb) return pa - pb;
+    const unhealthy = (model: Model) => (health.get(model.provider)?.unhealthyUntil ?? 0) > Date.now() ? 1 : 0;
+    const tier = stage.mode === 'fast' ? a.tier - b.tier : b.tier - a.tier;
+    return unhealthy(a) - unhealthy(b) || tier ||
+      Number(preferred[role].test(b.id)) - Number(preferred[role].test(a.id)) || a.spec.localeCompare(b.spec);
+  });
+
+  const fresh = ordered.filter((model) => !options.avoid?.has(model.spec));
+  const ranked = !explicit && fresh.length ? fresh : ordered;
+  if (!ranked.length) {
+    throw new Error(explicit
+      ? `Model ${explicit} was not discovered or does not meet the ${role}${requiredVision ? ' and vision' : ''} requirements.`
+      : `No discovered model meets the ${stage.mode} ${role}${requiredVision ? ' and vision' : ''} requirements. Check provider configuration and model priorities.`);
+  }
+
+  let failure: Error | undefined;
+  const candidates = ranked.slice(0, stage.mode === 'premium' ? 4 : 3);
+  for (const [index, model] of candidates.entries()) {
+    const attempt = index + 1;
+    const started = Date.now();
+    const previous = health.get(model.provider);
+    const configuredTimeout = Number(process.env.STUDIO_MODEL_TIMEOUT_MS);
+    const base = configuredTimeout > 0 ? configuredTimeout : stage.mode === 'fast' ? 75_000 : 150_000;
+    const timeoutMs = Math.round(Math.min(base * 2, Math.max(base, (previous?.latency ?? 0) * 2)));
+    stage.report({ model: model.spec, provider: model.provider, attempt, status: 'running',
+      message: failure ? `Trying ${model.spec} after ${failure.message}` : `Using ${model.spec}` });
+
+    let chars = 0;
+    let lastProgress = started;
+    try {
+      const timeout = AbortSignal.timeout(timeoutMs);
+      const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+      const result = await completeWith(model.spec, {
+        ...request(model), signal, timeoutMs,
+        onDelta: (delta) => {
+          chars += delta.length;
+          if (Date.now() - lastProgress < 8_000) return;
+          lastProgress = Date.now();
+          stage.report({ model: model.spec, provider: model.provider, attempt, status: 'running',
+            message: `Received ${chars.toLocaleString()} response characters`, durationMs: Date.now() - started });
+        },
+      });
+      const durationMs = Date.now() - started;
+      health.set(model.provider, { state: 'healthy', failures: 0, unhealthyUntil: 0,
+        latency: previous?.latency ? (previous.latency + durationMs) / 2 : durationMs });
+      if (result.usage && model.price && result.usage.estimatedCostUsd === undefined) {
+        result.usage.estimatedCostUsd = result.usage.inputTokens * model.price.input +
+          result.usage.outputTokens * model.price.output;
+      }
+      stage.report({ model: model.spec, provider: model.provider, attempt, durationMs, status: 'running',
+        message: `Response received in ${(durationMs / 1000).toFixed(1)}s` });
+      return { ...result, routedModel: model.spec };
+    } catch (error) {
+      options.signal?.throwIfAborted();
+      failure = error instanceof Error ? error : new Error(String(error));
+      const failures = (previous?.failures ?? 0) + 1;
+      health.set(model.provider, { state: 'degraded', failures,
+        unhealthyUntil: failures >= 2 ? Date.now() + 60_000 : 0, latency: previous?.latency });
+      stage.failed.add(model.spec);
+      stage.report({ model: model.spec, provider: model.provider, attempt, status: explicit ? 'error' : 'running',
+        durationMs: Date.now() - started, message: `${model.spec} failed: ${failure.message.slice(0, 240)}` });
+      if (explicit) throw failure;
+    }
+  }
+  throw new Error(`No suitable model completed the ${stage.stage} stage: ${failure?.message ?? 'unknown failure'}`);
+}

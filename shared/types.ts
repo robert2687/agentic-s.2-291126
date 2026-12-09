@@ -1,3 +1,6 @@
+import type { z } from 'zod';
+import type { GenerationStage, QualityReport, VisualDirectionSchema } from './quality.js';
+
 export type AgentId = 'planner' | 'designer' | 'architect' | 'coder' | 'patcher';
 
 export const AUTO_MODEL_ID = 'auto';
@@ -17,11 +20,15 @@ export type NavSection =
 
 export interface AgentEvent {
   id: string;
-  agent: AgentId;
+  agent: GenerationStage;
   status: AgentStatus;
   message: string;
   timestamp: string;
   filesChanged: string[];
+  model?: string;
+  provider?: string;
+  durationMs?: number;
+  attempt?: number;
 }
 
 export interface ProjectFile {
@@ -58,6 +65,7 @@ export interface PrdArtifact {
 }
 
 export interface DesignSystemArtifact {
+  direction?: z.infer<typeof VisualDirectionSchema>;
   palette: {
     background: string;
     surface: string;
@@ -75,6 +83,7 @@ export interface DesignSystemArtifact {
 }
 
 export interface ArchitectureArtifact {
+  backendRequired?: boolean;
   fileTree: string[];
   dependencies: Record<string, string>;
   dataModels: Array<{
@@ -104,6 +113,7 @@ export interface ProjectState {
   usage?: TokenUsage;
   retryCount: number;
   escalated?: boolean;
+  quality?: QualityReport;
 }
 
 export interface PatchItem {

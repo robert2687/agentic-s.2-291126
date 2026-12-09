@@ -1,3 +1,5 @@
+import { isGenerationAsset } from './projectAssets.js';
+import { GenerationModeSchema, GenerationStageSchema, QualityReportSchema, VisualDirectionSchema } from './quality.js';
 import { z } from 'zod';
 
 export const AgentIdSchema = z.enum(['planner', 'designer', 'architect', 'coder', 'patcher']);
@@ -6,11 +8,15 @@ export const AgentStatusSchema = z.enum(['idle', 'running', 'done', 'error']);
 
 export const AgentEventSchema = z.object({
   id: z.string(),
-  agent: AgentIdSchema,
+  agent: GenerationStageSchema,
   status: AgentStatusSchema,
   message: z.string(),
   timestamp: z.string(),
   filesChanged: z.array(z.string()),
+  model: z.string().optional(),
+  provider: z.string().optional(),
+  durationMs: z.number().nonnegative().optional(),
+  attempt: z.number().int().positive().optional(),
 });
 
 export const ProjectFileSchema = z.object({
@@ -86,6 +92,7 @@ export function repairPrd(raw: unknown): { value: unknown; repairs: string[] } {
 }
 
 export const DesignSystemArtifactSchema = z.object({
+  direction: VisualDirectionSchema.optional(),
   palette: z.object({
     background: z.string(),
     surface: z.string(),
@@ -207,12 +214,13 @@ export function repairDesignSystem(raw: unknown): { value: DesignSystemArtifact;
   }
 
   return {
-    value: { palette, typography, spacingScale, components },
+    value: { direction: VisualDirectionSchema.safeParse(src.direction).data, palette, typography, spacingScale, components },
     repairs,
   };
 }
 
 export const ArchitectureArtifactSchema = z.object({
+  backendRequired: z.boolean().optional(),
   fileTree: z.array(z.string()),
   dependencies: z.record(z.string(), z.string()),
   dataModels: z.array(
@@ -426,10 +434,12 @@ const ProjectIdSchema = z.string().min(1).refine(
 
 export const GenerateRequestSchema = z.object({
   projectId: ProjectIdSchema.optional(),
+  qualityMode: GenerationModeSchema.optional(),
   prompt: z.string().min(4, 'Prompt must be at least 4 characters').max(8000),
   stack: z.array(z.string()).min(1).max(10),
   model: z.string().min(1).max(120).optional(),
   attachments: AttachmentsListSchema.optional(),
+  projectAssets: z.array(ProjectFileSchema.refine(isGenerationAsset)).max(4).optional(),
   agentOverrides: z
     .record(
       z.string(),
@@ -444,6 +454,7 @@ export const GenerateRequestSchema = z.object({
 
 export const RefineRequestSchema = z.object({
   projectId: z.string().min(1),
+  qualityMode: GenerationModeSchema.optional(),
   refinementPrompt: z.string().min(2).max(4000),
   model: z.string().min(1).max(120).optional(),
   currentFiles: z.array(ProjectFileSchema),
@@ -453,6 +464,7 @@ export const RefineRequestSchema = z.object({
 
 export const PatchRequestSchema = z.object({
   projectId: z.string().min(1),
+  qualityMode: GenerationModeSchema.optional(),
   errorMessage: z.string().min(1).max(10000),
   stackTrace: z.string().max(15000).optional(),
   files: z.array(ProjectFileSchema).min(1),
@@ -508,6 +520,7 @@ export const ProjectUpsertSchema = z.object({
   usage: TokenUsageSchema.optional(),
   retryCount: z.number().int().min(0),
   escalated: z.boolean().optional(),
+  quality: QualityReportSchema.optional(),
 });
 
 /**

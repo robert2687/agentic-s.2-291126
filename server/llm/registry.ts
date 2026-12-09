@@ -1,4 +1,5 @@
 import { GeminiProvider } from './gemini.js';
+import { AnthropicProvider, ChatApiProvider } from './httpProviders.js';
 import { NvidiaProvider } from './nvidia.js';
 import type { CompletionRequest, CompletionResult, LLMProvider } from './provider.js';
 
@@ -43,8 +44,15 @@ export function initProviders(
   if (geminiKey) providers.set('gemini', new GeminiProvider(geminiKey));
   if (nvidiaKey) providers.set('nvidia', new NvidiaProvider(nvidiaKey));
 
+  const openai = cleanKey(env.OPENAI_API_KEY);
+  const anthropic = cleanKey(env.ANTHROPIC_API_KEY);
+  const openrouter = cleanKey(env.OPENROUTER_API_KEY);
+  if (openai) providers.set('openai', new ChatApiProvider('openai', openai));
+  if (anthropic) providers.set('anthropic', new AnthropicProvider(anthropic));
+  if (openrouter) providers.set('openrouter', new ChatApiProvider('openrouter', openrouter));
+
   if (providers.size === 0 && !options?.allowEmpty) {
-    throw new Error('Set GEMINI_API_KEY and/or NVIDIA_API_KEY in .env');
+    throw new Error('Configure at least one model provider in .env');
   }
 }
 

@@ -1,3 +1,4 @@
+import type { GenerationMode } from '../../shared/quality';
 import { studioFetch } from '../lib/studioAccount';
 import type {
   AgentConfig,
@@ -101,6 +102,14 @@ export const studioApi = {
     return res.json();
   },
 
+  async getProviderHealth(signal?: AbortSignal): Promise<Record<string, {
+    state: 'unknown' | 'healthy' | 'degraded' | 'unavailable'; latencyMs?: number;
+  }>> {
+    const res = await studioFetch('/api/provider-health', { signal });
+    if (!res.ok) throw new Error('Failed to load provider health');
+    return res.json();
+  },
+
   async listModels(): Promise<Record<string, string[]>> {
     const res = await studioFetch('/api/models');
     if (!res.ok) throw new Error('Failed to load available models');
@@ -178,7 +187,9 @@ export const studioApi = {
       prompt: string;
       stack: string[];
       model?: string;
+      qualityMode?: GenerationMode;
       attachments?: AttachmentPayload[];
+      projectAssets?: ProjectFile[];
       agentOverrides?: Record<
         string,
         { systemPrompt?: string; model?: string; temperature?: number }
@@ -202,6 +213,7 @@ export const studioApi = {
       projectId: string;
       refinementPrompt: string;
       model?: string;
+      qualityMode?: GenerationMode;
       currentFiles: ProjectFile[];
       prd?: PrdArtifact;
       attachments?: AttachmentPayload[];
@@ -226,6 +238,7 @@ export const studioApi = {
       files: ProjectFile[];
       retryCount: number;
       model?: string;
+      qualityMode?: GenerationMode;
     },
     onEvent: (event: AgentEvent) => void,
     signal?: AbortSignal

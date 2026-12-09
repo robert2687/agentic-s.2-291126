@@ -112,6 +112,8 @@ function guessMimeType(path: string): string {
   if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
   if (lower.endsWith('.gif')) return 'image/gif';
   if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.bmp')) return 'image/bmp';
+  if (lower.endsWith('.avif')) return 'image/avif';
   if (lower.endsWith('.ico')) return 'image/x-icon';
   if (lower.endsWith('.woff2')) return 'font/woff2';
   if (lower.endsWith('.woff')) return 'font/woff';

@@ -1,5 +1,6 @@
-import React from 'react';
-import { CheckCircle2, Monitor, Moon, Server, ShieldCheck, Sun } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { studioApi } from '../services/api';
+import { Monitor, Moon, Server, ShieldCheck, Sun } from 'lucide-react';
 import { useStudioStore } from '../store/useStudioStore';
 import { Badge, Button, Card } from './ui/primitives';
 
@@ -10,6 +11,23 @@ export function SettingsView({ onOpenCompatCheck }: { onOpenCompatCheck: () => v
   const availableModels = useStudioStore((s) => s.availableModels);
   const setDefaultModel = useStudioStore((s) => s.setDefaultModel);
   const capabilities = useStudioStore((s) => s.capabilities);
+
+  const [health, setHealth] = useState<Awaited<ReturnType<typeof studioApi.getProviderHealth>>>({});
+  const [healthError, setHealthError] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    const refresh = () => {
+      void studioApi.getProviderHealth(controller.signal).then((value) => {
+        setHealth(value);
+        setHealthError(false);
+      }).catch(() => {
+        if (!controller.signal.aborted) setHealthError(true);
+      });
+    };
+    refresh();
+    const interval = setInterval(refresh, 30_000);
+    return () => { controller.abort(); clearInterval(interval); };
+  }, []);
 
   return (
     <div className="p-6 lg:p-10 max-w-4xl mx-auto space-y-6">
@@ -43,36 +61,25 @@ export function SettingsView({ onOpenCompatCheck }: { onOpenCompatCheck: () => v
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
-          <div className="rounded-md bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-3.5 flex items-center justify-between gap-2">
-            <div>
-              <p className="text-xs font-mono font-medium text-slate-900 dark:text-slate-100">
-                GEMINI_API_KEY
-              </p>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Server process.env secret
-              </p>
-            </div>
-            <Badge variant={capabilities?.hasGeminiKey ? 'success' : 'warning'}>
-              <CheckCircle2 className="w-3 h-3" />
-              {capabilities?.hasGeminiKey ? 'Configured' : 'Managed Externally'}
-            </Badge>
-          </div>
-
-          <div className="rounded-md bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-3.5 flex items-center justify-between gap-2">
-            <div>
-              <p className="text-xs font-mono font-medium text-slate-900 dark:text-slate-100">
-                NVIDIA_API_KEY
-              </p>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Server NIM secret
-              </p>
-            </div>
-            <Badge variant={capabilities?.hasNvidiaKey ? 'success' : 'default'}>
-              <CheckCircle2 className="w-3 h-3" />
-              {capabilities?.hasNvidiaKey ? 'Configured' : 'Not Set'}
-            </Badge>
-          </div>
-
+          {[
+            ['nvidia', 'NVIDIA'], ['gemini', 'Google'], ['openai', 'OpenAI'],
+            ['anthropic', 'Anthropic'], ['openrouter', 'OpenRouter'],
+          ].map(([id, label]) => {
+            const configured = capabilities?.providers?.includes(id);
+            const provider = health[id];
+            const state = configured ? healthError ? 'Health unavailable' : provider?.state ?? 'Checking' : 'Not configured';
+            return (
+              <div key={id} className="flex items-center justify-between gap-2 rounded-md border border-slate-200 bg-slate-100 p-3 dark:border-slate-800 dark:bg-slate-950">
+                <div>
+                  <p className="text-sm font-medium">{label}</p>
+                  {provider?.latencyMs !== undefined && <p className="text-xs text-slate-500">{(provider.latencyMs / 1000).toFixed(1)}s recent response</p>}
+                </div>
+                <Badge variant={state === 'healthy' ? 'success' : configured ? 'warning' : 'default'}>
+                  <span className="capitalize">{state}</span>
+                </Badge>
+              </div>
+            );
+          })}
           <div className="rounded-md bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-3.5 flex items-center justify-between gap-2">
             <div>
               <p className="text-xs font-mono font-medium text-slate-900 dark:text-slate-100">
@@ -94,7 +101,7 @@ export function SettingsView({ onOpenCompatCheck }: { onOpenCompatCheck: () => v
         <div>
           <h2 className="text-base font-semibold text-slate-900 dark:text-white">Default Model</h2>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Auto uses each agent’s configured model, or its provider-aware server default.
+            Auto chooses a discovered model for each role and quality mode.
           </p>
         </div>
 

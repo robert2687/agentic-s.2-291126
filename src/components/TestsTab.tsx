@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import { projectFingerprint } from '../../shared/quality';
+import React, { useMemo, useState } from 'react';
 import { CheckCircle2, Play, XCircle } from 'lucide-react';
 import type { ProjectState } from '../../shared/types';
 import { studioApi } from '../services/api';
@@ -17,6 +18,11 @@ export function TestsTab({ project }: { project: ProjectState }) {
   const appendOutputLine = useStudioStore((s) => s.appendOutputLine);
   const [running, setRunning] = useState(false);
   const [results, setResults] = useState<TestResult[] | null>(null);
+
+  const quality = project.quality;
+  const fingerprint = useMemo(() => quality?.fingerprint ? projectFingerprint(project.files) : undefined,
+    [quality?.fingerprint, project.files]);
+  const stale = Boolean(quality?.fingerprint && quality.fingerprint !== fingerprint);
 
   const runChecks = async () => {
     setRunning(true);
@@ -106,7 +112,7 @@ export function TestsTab({ project }: { project: ProjectState }) {
       <div className="max-w-3xl mx-auto space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
           <div>
-            <h2 className="text-base font-semibold text-white">Automated Verification Suite</h2>
+            <h2 className="text-base font-semibold text-white">Workspace checks</h2>
             <p className="text-xs text-slate-400">
               Validates module contracts, zero-placeholder hygiene, and TypeScript/esbuild
               compilation.
@@ -114,15 +120,65 @@ export function TestsTab({ project }: { project: ProjectState }) {
           </div>
           <Button variant="primary" size="sm" onClick={runChecks} disabled={running}>
             <Play className="w-3.5 h-3.5" />
-            {running ? 'Running Checks...' : 'Run All Checks'}
+            {running ? 'Running Checks...' : 'Run static checks'}
           </Button>
         </div>
 
+        {quality && (
+          <section aria-label="Generation QA results" className="space-y-4 rounded-lg border border-slate-800 bg-slate-900 p-4">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h3 className="text-sm font-semibold">Generation quality</h3>
+              <span className="text-sm capitalize text-slate-300">{quality.mode} · {stale ? 'Earlier version' : quality.verdict.replaceAll('-', ' ')}</span>
+            </div>
+            <dl className="grid gap-3 text-sm sm:grid-cols-3">
+              <div><dt className="text-slate-400">Build</dt><dd className="capitalize">{quality.build}</dd></div>
+              <div><dt className="text-slate-400">Visual quality</dt>
+                <dd>{quality.visual.score === undefined ? quality.visual.status.replaceAll('-', ' ') :
+                  `${quality.visual.score}/100 (target ${quality.visual.threshold})`}</dd></div>
+              <div><dt className="text-slate-400">Generation duration</dt><dd>{(quality.durationMs / 1000).toFixed(1)}s</dd></div>
+            </dl>
+            {quality.bundle && (
+              <p className="text-xs text-slate-400">
+                Optimized bundle {Math.round(quality.bundle.jsBytes / 1024)} kB JS · {Math.round(quality.bundle.cssBytes / 1024)} kB CSS
+                {quality.visual.attempts > 0 ? ` · ${quality.visual.attempts} visual reviews` : ''}
+              </p>
+            )}
+            {quality.visual.detail && <p className="text-xs text-amber-300">{quality.visual.detail}</p>}
+            {quality.checks.length > 0 && (
+              <ul className="divide-y divide-slate-800 border-y border-slate-800">
+                {quality.checks.map((check, index) => (
+                  <li key={`${check.name}-${index}`} className="py-2 text-sm">
+                    <div className="flex justify-between gap-3">
+                      <span>{check.name}</span>
+                      <span className={check.status === 'passed' ? 'text-emerald-300' : check.status === 'failed' ? 'text-rose-300' : 'text-amber-300'}>
+                        {check.status}
+                      </span>
+                    </div>
+                    {check.detail && <p className="mt-1 break-words text-xs text-slate-400">{check.detail}</p>}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {quality.visual.evaluation && quality.visual.evaluation.defects.length > 0 && (
+              <div>
+                <h4 className="text-xs font-semibold text-slate-300">Visual findings</h4>
+                <ul className="mt-2 space-y-2 text-sm">
+                  {quality.visual.evaluation.defects.map((defect, index) => (
+                    <li key={index}><span className="capitalize text-slate-400">{defect.viewport} · </span>
+                      {defect.issue} <span className="text-slate-400">{defect.remedy}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </section>
+        )}
+
         {!results ? (
           <Card className="p-8 text-center space-y-2 bg-slate-900 border-slate-800">
-            <p className="text-sm text-slate-300">No verification run recorded yet.</p>
+            <p className="text-sm text-slate-300">No manual checks run for this session.</p>
             <p className="text-xs text-slate-500">
-              Click "Run All Checks" to execute bundle and static contract tests against{' '}
+              Click "Run static checks" to execute bundle and static contract tests against{' '}
               {project.files.length} workspace files.
             </p>
           </Card>

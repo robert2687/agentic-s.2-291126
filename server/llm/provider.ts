@@ -15,6 +15,8 @@ export interface CompletionRequest {
   temperature?: number;
   maxTokens?: number;
   signal?: AbortSignal;
+  timeoutMs?: number;
+  onDelta?: (text: string) => void;
   responseMimeType?: 'application/json' | 'text/plain';
   responseSchema?: Record<string, unknown>;
 }
@@ -23,16 +25,26 @@ export interface CompletionUsage {
   inputTokens: number;
   outputTokens: number;
   totalTokens: number;
+  estimatedCostUsd?: number;
 }
 
 export interface CompletionResult {
   text: string;
+  routedModel?: string;
   usage?: CompletionUsage;
+}
+
+export interface ModelDetails {
+  id: string;
+  vision?: boolean;
+  structured?: boolean;
+  price?: { input: number; output: number };
 }
 
 /** Every backend (Gemini, NVIDIA, ...) implements this single interface. */
 export interface LLMProvider {
   id: string;
   complete(req: CompletionRequest): Promise<CompletionResult>;
-  listModels?(): Promise<string[]>;
+  listModels?(signal?: AbortSignal): Promise<string[]>;
+  listModelDetails?(signal?: AbortSignal): Promise<ModelDetails[]>;
 }

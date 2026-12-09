@@ -157,10 +157,23 @@ function extractCandidateClasses(files: ProjectFile[]): string[] {
  * Provides instant, COEP-safe self-hosted bundles for the sandboxed preview iframe
  * and surfaces exact TypeScript/JSX compilation errors to the Patcher agent.
  */
-export async function bundleProjectFiles(files: ProjectFile[]): Promise<BundleResponse> {
+export async function bundleProjectFiles(
+  files: ProjectFile[],
+  options: { production?: boolean; strict?: boolean } = {}
+): Promise<BundleResponse> {
   const fileMap = new Map<string, ProjectFile>();
   for (const file of files) {
     fileMap.set(normalizeProjectPath(file.path), file);
+  }
+
+  let declared = new Set<string>();
+  if (options.strict) {
+    try {
+      const manifest = JSON.parse(fileMap.get('package.json')?.content ?? '');
+      declared = new Set(Object.keys(manifest.dependencies ?? {}));
+    } catch {
+      return { ok: false, errors: [{ file: 'package.json', line: 1, column: 1, text: 'Invalid application manifest' }] };
+    }
   }
 
   const entryFile = findEntryFile(fileMap);
@@ -236,16 +249,18 @@ if (rootEl) {
           }
         }
 
-        // Resolve allowed UI/runtime dependencies from host workspace node_modules
-        const barePkg = args.path;
-        if (
-          allowedRoots.some((root) => barePkg === root || barePkg.startsWith(`${root}/`))
-        ) {
+        // Virtual sources can only resolve files in this project and supported runtime packages.
+        if (args.namespace === 'virtual-file' || args.namespace === 'virtual-entry') {
+          const barePkg = args.path;
+          const root = allowedRoots.find((name) => barePkg === name || barePkg.startsWith(name + '/'));
+          if (!root) return { errors: [{ text: `Could not resolve "${barePkg}"` }] };
+          if (options.strict && !declared.has(root)) {
+            return { errors: [{ text: `Declare "${root}" in package.json dependencies.` }] };
+          }
           try {
-            const resolved = require.resolve(barePkg, { paths: [nodeModulesDir] });
-            return { path: resolved };
+            return { path: require.resolve(barePkg, { paths: [nodeModulesDir] }) };
           } catch {
-            return null;
+            return { errors: [{ text: `Could not resolve "${barePkg}"` }] };
           }
         }
 
@@ -306,9 +321,10 @@ if (rootEl) {
       target: ['es2020'],
       jsx: 'automatic',
       sourcemap: false,
+      minify: options.production ?? false,
       plugins: [virtualPlugin],
       define: {
-        'process.env.NODE_ENV': '"development"',
+        'process.env.NODE_ENV': options.production ? '"production"' : '"development"',
       },
     });
 

@@ -53,9 +53,11 @@ function buildSandboxedSrcDoc(
   const safeCss = css.replace(/<\/style/gi, '<\\/style');
   const tokenJson = JSON.stringify(sessionToken);
   const assetsJson = JSON.stringify(publicAssets).replace(/<\/script/gi, '<\\/script');
+  const nonce = document.documentElement.dataset.studioPreviewNonce ?? '';
+  const scriptNonce = /^[a-zA-Z0-9+/=]{24}$/.test(nonce) ? ` nonce="${nonce}"` : '';
 
   return `<!doctype html>
-<html lang="en" class="dark">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -78,8 +80,9 @@ function buildSandboxedSrcDoc(
   <body class="bg-slate-950 text-slate-100">
     <div id="root"></div>
     <div id="__agentic_error_overlay"></div>
-    <script>
+    <script${scriptNonce}>
       (function () {
+        window.__STUDIO_PREVIEW__ = true;
         var TOKEN = ${tokenJson};
         var reported = false;
         function reportError(message, stack) {
@@ -141,7 +144,7 @@ function buildSandboxedSrcDoc(
         }
       })();
     </script>
-    <script>
+    <script${scriptNonce}>
       try {
         ${safeJs}
         window.parent.postMessage({
@@ -184,6 +187,7 @@ export function PreviewFrame({ project }: { project: ProjectState }) {
   const [refineAttachments, setRefineAttachments] = useState<Attachment[]>([]);
   const [refineAttachError, setRefineAttachError] = useState<string | null>(null);
 
+  const sandboxFrameRef = useRef<HTMLIFrameElement | null>(null);
   const sessionTokenRef = useRef<string>(Math.random().toString(36).slice(2));
   const lastAutoHealKeyRef = useRef<string>('');
   const viewportRef = useRef<HTMLDivElement | null>(null);
@@ -362,10 +366,7 @@ export function PreviewFrame({ project }: { project: ProjectState }) {
   // Strict origin + Zod-validated postMessage bridge from sandboxed iframe
   useEffect(() => {
     const handler = (event: MessageEvent) => {
-      // Sandboxed srcDoc iframes without allow-same-origin emit origin 'null'
-      if (event.origin !== 'null' && event.origin !== window.location.origin) {
-        return;
-      }
+      if (event.origin !== 'null' || event.source !== sandboxFrameRef.current?.contentWindow) return;
 
       const parsed = PreviewMessageSchema.safeParse(event.data);
       if (!parsed.success) return;
@@ -636,6 +637,7 @@ export function PreviewFrame({ project }: { project: ProjectState }) {
           />
         ) : srcDoc ? (
           <iframe
+            ref={sandboxFrameRef}
             title="Sandboxed Live Preview"
             sandbox="allow-scripts allow-forms"
             srcDoc={srcDoc}

@@ -4,6 +4,10 @@ export function combineProjectUsage(previous?: TokenUsage, current?: TokenUsage)
   const measured = previous?.source === 'provider' ? previous : undefined;
   return {
     source: 'provider',
+    estimatedCostUsd: current?.estimatedCostUsd !== undefined &&
+      (!previous?.totalTokens || measured?.estimatedCostUsd !== undefined)
+      ? (measured?.estimatedCostUsd ?? 0) + current.estimatedCostUsd
+      : undefined,
     inputTokens: (measured?.inputTokens ?? 0) + (current?.inputTokens ?? 0),
     outputTokens: (measured?.outputTokens ?? 0) + (current?.outputTokens ?? 0),
     totalTokens: (measured?.totalTokens ?? 0) + (current?.totalTokens ?? 0),

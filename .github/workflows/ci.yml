@@ -8,7 +8,7 @@ on:
 
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -29,7 +29,12 @@ jobs:
       - name: Typecheck (strict)
         run: bun run typecheck
 
-      - name: Run smoke tests
+      - name: Install Chromium for generation QA
+        run: bunx playwright install --with-deps chromium
+
+      - name: Run unit and browser integration tests
+        env:
+          STUDIO_TEST_BROWSER: "1"
         run: bun test
 
       - name: Build production bundle

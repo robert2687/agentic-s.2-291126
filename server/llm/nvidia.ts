@@ -1,3 +1,4 @@
+import { readChatCompletion, requireResponse } from './httpProviders.js';
 import type { CompletionRequest, CompletionResult, LLMProvider } from './provider.js';
 
 const BASE_URL = 'https://integrate.api.nvidia.com/v1'; // OpenAI-compatible endpoint
@@ -6,22 +7,13 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 120_000;
 const NEMOTRON_MODEL = 'nvidia/nemotron-3-ultra-550b-a55b';
 const NEMOTRON_MAX_TOKENS = 16_384;
 
-export const NVIDIA_DEFAULT_MODELS = [
-  'stepfun-ai/step-5-preview',
-  'nvidia/nemotron-3.5-bolt-e4b',
-  'nvidia/nemotron-3.5-lightning-30b-a3b',
-  'nvidia/nemotron-3-ultra-550b-a55b',
-  'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
-  'moonshotai/kimi-k3.1-pro',
-];
-
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-const getRequestTimeoutMs = () => {
+const getRequestTimeoutMs = (adaptive?: number) => {
   const configuredTimeout = Number(process.env.NVIDIA_REQUEST_TIMEOUT_MS);
   return Number.isFinite(configuredTimeout) && configuredTimeout > 0
     ? configuredTimeout
-    : DEFAULT_REQUEST_TIMEOUT_MS;
+    : adaptive ?? DEFAULT_REQUEST_TIMEOUT_MS;
 };
 
 /** Reasoning models may emit <think>...</think>; remove it so only the answer remains. */
@@ -85,7 +77,7 @@ export class NvidiaProvider implements LLMProvider {
           : isKimiK31
             ? Math.min(req.maxTokens ?? 16384, 16384)
             : (req.maxTokens ?? 16000),
-        stream: false,
+        stream: Boolean(req.onDelta),
       };
 
       if (isKimiK31) {
@@ -102,7 +94,7 @@ export class NvidiaProvider implements LLMProvider {
       }
 
       const requestStart = Date.now();
-      const timeoutMs = getRequestTimeoutMs();
+      const timeoutMs = getRequestTimeoutMs(req.timeoutMs);
       const controller = new AbortController();
       let timedOut = false;
       let shouldRetry = false;
@@ -173,33 +165,10 @@ export class NvidiaProvider implements LLMProvider {
         } else if (!res.ok) {
           throw new Error(`NVIDIA API ${res.status}: ${(await res.text()).slice(0, 500)}`);
         } else {
-          const data = (await res.json()) as {
-            choices?: Array<{ message?: { content?: string | null } }>;
-            usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
-          };
-          const bodyParsed = Date.now();
-          const text = stripThinking(data.choices?.[0]?.message?.content ?? '');
-          console.info('[nvidia] response body parsed', {
-            modelId: req.model,
-            bodyParsed: new Date(bodyParsed).toISOString(),
-            durationMs: bodyParsed - requestStart,
-            contentLength: text.length,
-          });
-
-          if (!text) {
-            throw new Error('Model returned empty content');
-          }
-
-          result = {
-            text,
-            usage: data.usage
-              ? {
-                  inputTokens: data.usage.prompt_tokens ?? 0,
-                  outputTokens: data.usage.completion_tokens ?? 0,
-                  totalTokens: data.usage.total_tokens ?? 0,
-                }
-              : undefined,
-          };
+          const completed = await readChatCompletion(res, req);
+          const text = stripThinking(completed.text);
+          if (!text) throw new Error('Model returned empty content');
+          result = { ...completed, text };
         }
       } catch (error) {
         if (timedOut) {
@@ -224,22 +193,15 @@ export class NvidiaProvider implements LLMProvider {
     }
   }
 
-  /** Lists model IDs available to your key (OpenAI-style /models endpoint), ensuring curated NIM models appear. */
-  async listModels(): Promise<string[]> {
-    const merged = new Set<string>(NVIDIA_DEFAULT_MODELS);
-    try {
-      const res = await fetch(`${BASE_URL}/models`, {
-        headers: { Authorization: `Bearer ${this.apiKey}` },
-      });
-      if (res.ok) {
-        const data = (await res.json()) as { data?: Array<{ id: string }> };
-        for (const m of data.data ?? []) {
-          if (m?.id && isGenerativeChatModel(m.id)) merged.add(m.id);
-        }
-      }
-    } catch {
-      // Fall back to curated NVIDIA_DEFAULT_MODELS when /models is unreachable
-    }
-    return Array.from(merged).sort();
+  async listModels(signal?: AbortSignal): Promise<string[]> {
+    const response = await requireResponse(await fetch(`${BASE_URL}/models`, {
+      headers: { Authorization: `Bearer ${this.apiKey}` },
+      signal,
+    }));
+    const data = await response.json() as { data?: Array<{ id: string }> };
+    if (!Array.isArray(data.data)) throw new Error('Invalid NVIDIA model catalog');
+    return data.data.flatMap((model) =>
+      typeof model.id === 'string' && isGenerativeChatModel(model.id) ? [model.id] : []
+    );
   }
 }

@@ -4,6 +4,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import http from 'http';
 import path from 'path';
+import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createServer as createViteServer } from 'vite';
 import {
@@ -22,7 +23,8 @@ import {
 } from './server/agents/pipeline.js';
 import { getDefaultModel, hasGeminiApiKey, hasNvidiaApiKey } from './server/gemini.js';
 import { githubRouter } from './server/github/routes.js';
-import { getProvider, initProviders, listProviderIds } from './server/llm/registry.js';
+import { initProviders, listProviderIds } from './server/llm/registry.js';
+import { discoverModels, providerHealth } from './server/llm/routing.js';
 import { bundleProjectFiles } from './server/previewBundler.js';
 import { configuredAccounts, requireStudioAccount, studioAccount } from './server/access.js';
 import { hasSupabaseConfig, studioStore } from './server/store.js';
@@ -36,11 +38,17 @@ function initSse(res: Response) {
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
   res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
   res.flushHeaders?.();
+  const keepAlive = setInterval(() => {
+    if (!res.writableEnded && !res.destroyed) res.write(': heartbeat\n\n');
+  }, 15_000);
+  keepAlive.unref();
+  res.once('close', () => clearInterval(keepAlive));
 }
 
 function writeSse(res: Response, event: string, data: unknown) {
-  if (res.writableEnded) return;
+  if (res.writableEnded || res.destroyed) return;
   res.write(`event: ${event}\n`);
   res.write(`data: ${JSON.stringify(data)}\n\n`);
 }
@@ -77,11 +85,13 @@ async function startServer() {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     if (isProduction) {
+      const nonce = randomBytes(18).toString('base64');
+      res.locals.previewNonce = nonce;
       res.setHeader(
         'Content-Security-Policy',
         [
           "default-src 'self'",
-          "script-src 'self' 'unsafe-eval' blob:",
+          `script-src 'self' 'unsafe-eval' blob: 'nonce-${nonce}'`,
           "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
           "font-src 'self' https://fonts.gstatic.com data:",
           "img-src 'self' data: blob:",
@@ -157,15 +167,13 @@ async function startServer() {
 
   // Configured providers and available model IDs
   app.get('/api/models', async (_req: Request, res: Response) => {
-    const result: Record<string, string[]> = {};
-    for (const id of listProviderIds()) {
-      try {
-        result[id] = (await getProvider(id).listModels?.()) ?? [];
-      } catch {
-        result[id] = [];
-      }
-    }
-    res.json(result);
+    const models = await discoverModels();
+    res.json(Object.fromEntries(Object.entries(models).map(([id, entries]) => [id, entries.map((entry) => entry.id)])));
+  });
+
+  app.get('/api/provider-health', async (_req: Request, res: Response) => {
+    await discoverModels();
+    res.json(providerHealth());
   });
 
   // Projects CRUD
@@ -480,10 +488,10 @@ export class ErrorOverlay extends HTMLElement {}
     const distDir = path.resolve(process.cwd(), 'dist');
     const indexHtml = await readFile(path.join(distDir, 'index.html'), 'utf8');
     const sendIndex = (_req: Request, res: Response) => {
-      res.type('html').send(indexHtml.replace(
-        'data-studio-account=""',
-        `data-studio-account="${studioAccount.getStore() ?? ''}"`
-      ));
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.type('html').send(indexHtml
+        .replace('data-studio-account=""', `data-studio-account="${studioAccount.getStore() ?? ''}"`)
+        .replace('data-studio-preview-nonce=""', `data-studio-preview-nonce="${res.locals.previewNonce}"`));
     };
     app.get(['/index.html', '/'], sendIndex);
     app.use(express.static(distDir, { index: false }));

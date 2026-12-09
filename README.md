@@ -1,11 +1,11 @@
 # Agentic Studio
 
-**Turn an application brief into a working React project.** Agentic Studio is an AI-powered development workbench that uses a five-agent LangGraph pipeline to plan, design, architect, generate, and verify applications, then gives you an editor, terminal, and live preview to continue the work.
+**Turn an application brief into a working React project.** Agentic Studio is an AI-powered development workbench that uses a LangGraph pipeline to plan, design, build, and review applications, then gives you an editor, terminal, and live preview to continue the work.
 
 ## What you can do
 
 - Generate a React application from a natural-language specification.
-- Follow the Planner → Designer → Architect → Coder workflow, with a Patcher agent for build-error recovery.
+- Follow the generation stages, model progress, and verification results.
 - Inspect and edit generated files in the code editor; run the app in the browser preview.
 - Refine a project with follow-up instructions and review version history.
 - Start from templates, import project files, or clone a GitHub repository.
@@ -15,20 +15,23 @@
 
 ```mermaid
 flowchart LR
-    P[Application brief] --> PM[Planner · requirements]
-    PM --> DS[Designer · design system]
-    DS --> AR[Architect · files and types]
-    AR --> CD[Coder · implementation]
-    CD --> BV[Bundle and verify]
-    BV -->|Build issue| FX[Patcher · targeted repair]
-    FX --> BV
-    BV --> PV[Editor and live preview]
+    Brief --> Planner --> Director[Design Director] --> Architect
+    Architect --> Components[Component Specialist]
+    Components -->|Server data required| Backend[Backend Engineer]
+    Components -->|Browser-only| Frontend[Frontend Engineer]
+    Backend --> Frontend
+    Frontend --> Build[Build Validator]
+    Build -->|Compiler errors| Repair[Automated Repair]
+    Repair --> Build
+    Build -->|Compiled| Functional[Functional QA]
+    Functional --> Visual[Visual QA]
+    Visual --> Optimization[Optimization and release verdict]
 ```
 
 ## Requirements
 
 - Node.js 22.12 or later (recommended) or a compatible Bun release.
-- An API key for at least one supported model provider: NVIDIA NIM or Google Gemini.
+- An API key for at least one supported model provider. Chromium is required for browser QA. Run `bunx playwright install chromium` to install it.
 - A modern Chromium-based browser for the full WebContainer preview. WebContainers require `SharedArrayBuffer` and cross-origin isolation; Agentic Studio configures COOP/COEP headers for its local Vite server.
 
 ## Quick start
@@ -58,30 +61,46 @@ Open [http://localhost:3000](http://localhost:3000). `npm install` and `npm run 
 
 The server loads `.env.development.local` and `.env`. Keep API keys in the server environment; they are not sent to the browser. Do not commit `.env`.
 
+## Generation modes
+
+| Mode | Models | Verification |
+| --- | --- | --- |
+| Fast | Prefer fast, qualified models | Build, desktop render and runtime smoke test |
+| Professional | Qualified mid-tier and higher models | Desktop, tablet, and mobile, interactive user journeys, WCAG scans, visual review and one refinement by default |
+| Premium | Highest-ranked qualified models | More user journeys, a higher visual threshold, and up to two refinements by default |
+
+Model routing checks discovered IDs and separates image-capable stages from text-only requests. Selecting a model explicitly pins the generation agents to that model. Verification can use a separate suitable model. Auto keeps Professional and Premium fallbacks within the minimum capability tier for the stage and reports model changes in the agent stream. Build failures, failed tests, or unavailable verification keep the project available with a review status. The Tests tab distinguishes a current result from results for an earlier file snapshot.
+
+Professional and Premium send screenshots to a configured vision provider. Chromium runs the bundled frontend in fresh, sandboxed browser contexts, blocks service workers and external requests, and tests identified user journeys through browser actions. Install Playwright’s supported Chromium build with `bunx playwright install chromium`, or set `STUDIO_QA_CHROMIUM` to an approved Chromium executable. On macOS, Studio can use Microsoft Edge if it is installed.
+
 ## Model configuration
 
-Agentic Studio supports NVIDIA NIM and Gemini. The default **Auto · per-agent** mode uses each pipeline agent's configured model; agents set to Auto use their provider-aware server default. If a request times out, Auto tries an alternate model and reuses that fallback for later calls to the same model in the run. Image requests use a separate fallback so they retain vision support. Configure individual models in **Agents**, or choose one model for the whole pipeline in **Settings** or the generation screen. With NVIDIA configured and no model override, the server default is **Nemotron 3.5 Bolt E4B** (`nvidia/nemotron-3.5-bolt-e4b`) for text requests. Auto routes image requests from this text model to a vision-capable model.
-
-Optional model settings:
+Studio discovers models from NVIDIA NIM, Google Gemini, Anthropic, OpenAI, and OpenRouter. Set any of `NVIDIA_API_KEY`, `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or `OPENROUTER_API_KEY` in the server environment. Settings shows discovery health and recent response times. Auto can send run inputs to multiple configured providers during retries.
 
 | Variable | Purpose |
 | --- | --- |
-| `NVIDIA_MODEL` | Default NVIDIA model ID, for example `stepfun-ai/step-5-preview`. |
-| `GEMINI_MODEL` | Default Gemini model ID. |
-| `MODEL_PLANNER` | Override the Planner model. |
-| `MODEL_DESIGNER` | Override the Designer model. |
-| `MODEL_ARCHITECT` | Override the Architect model. |
-| `MODEL_CODER` | Override the Coder model. |
-| `MODEL_PATCHER` | Override the Patcher model. |
-| `NVIDIA_REQUEST_TIMEOUT_MS` | NVIDIA request timeout in milliseconds; defaults to 120000. |
+| `MODEL_PLANNER`, `MODEL_DESIGNER`, `MODEL_ARCHITECT`, `MODEL_CODER`, `MODEL_PATCHER` | Preferred discovered model for a stage. |
+| `STUDIO_MODEL_PRIORITIES` | JSON mapping of stage, role, or mode-and-stage to ordered provider-qualified IDs. For example, `{"premium.coder":["anthropic:claude-opus-5"],"vision":["nvidia:moonshotai/kimi-k3.1-pro"]}`. IDs must be available to the configured key. |
+| `STUDIO_MODEL_CAPABILITIES` | JSON overrides for discovered models. Each value has a tier `0`–`2` and roles chosen from `reasoning`, `design`, `coding`, `structured`, and `vision`. |
+| `STUDIO_MODEL_TIMEOUT_MS` | Baseline per-model timeout. The default is 75 seconds for Fast and 150 seconds for other modes. The router adapts it to observed latency. |
+| `NVIDIA_REQUEST_TIMEOUT_MS` | Optional NVIDIA request timeout override in milliseconds. |
+| `STUDIO_PROFESSIONAL_VISUAL_THRESHOLD`, `STUDIO_PREMIUM_VISUAL_THRESHOLD` | Visual score targets. Defaults are 75 and 87. |
+| `STUDIO_PROFESSIONAL_REFINEMENTS`, `STUDIO_PREMIUM_REFINEMENTS` | Maximum QA refinements. Defaults are 1 and 2. |
 
-Model IDs can be provider-qualified, such as `nvidia:stepfun-ai/step-5-preview`. `GEMINI_API_KEY` and `NVIDIA_API_KEY` are read only by the server.
+Studio displays provider-reported token usage. A cost estimate appears when the provider supplies billing or model pricing data for the measured requests.
+
+## Components and generated backends
+
+The component specialist selects from bundled shadcn/Radix primitives, Tailwind, Lucide, Motion, and Recharts. The default catalog includes Studio implementations of patterns from React Bits, Magic UI and Aceternity UI. To add components you are licensed to distribute, set `STUDIO_COMPONENT_REGISTRY` to a local JSON object keyed by component ID. Each entry supplies `library`, `use`, `path` (a JSX or TSX file under `src/components/studio/`), `deps` (approved runtime packages), and `content`. Selected files and dependencies are included in the exported project.
+
+When an application needs server-side persistence, the Backend Engineer creates a validated collection contract. The exported app includes a Node REST server with file-backed CRUD, validation, and error responses. Run `bun run build` then `bun run start` in the exported project, or use its Vite dev server. The Studio sandbox and browser QA use the same transaction logic with an isolated, in-memory store. Generated backends bind to loopback by default and provide application data APIs without account management or external integrations.
 
 ## Configuration
 
 | Variable | Purpose |
 | --- | --- |
 | `PORT` | HTTP port; defaults to `3000`. |
+| `STUDIO_DATA_DIR` | Local Studio data directory; defaults to `.data`. |
 | `STUDIO_HOST` | Bind address; defaults to `127.0.0.1`. Non-loopback addresses require configured accounts. |
 | `STUDIO_USERS` | Production-only JSON object mapping usernames to passwords of at least 16 characters. |
 | `STUDIO_TRUST_PROXY` | Number of trusted reverse proxy hops; defaults to `0`. |
@@ -121,7 +140,8 @@ Token totals come from provider responses and can be partial. The workbench show
 ```bash
 bun run dev         # Start the app with Vite middleware and hot reload
 bun run typecheck   # Run TypeScript checks
-bun test            # Run the project sync, account, and usage tests
+bun test            # Run the unit and integration checks
+STUDIO_TEST_BROWSER=1 bun test  # Also run the Chromium generation regression
 bun run lint        # Run the TypeScript checks
 bun run build       # Build the production frontend
 bun run start       # Serve the production build and API (run build first)
@@ -141,7 +161,7 @@ shared/               Shared schemas and TypeScript types
 
 ## Troubleshooting
 
-- **No model provider is available:** set `NVIDIA_API_KEY` or `GEMINI_API_KEY` in `.env`, then restart the server. Check provider status in **Settings**.
+- **No model provider is available:** set a supported provider API key in `.env`, then restart the server. Check provider status in **Settings**.
 - **Generation is slow or times out:** Use **Auto · per-agent** to let the run reuse a fallback. Check for model overrides in **Agents** and **Settings**.
 - **Live preview cannot start:** open **Settings → Run Diagnostics**. The browser needs `SharedArrayBuffer` and the `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` headers. Preserve these headers if using a reverse proxy.
 - **The app is hosted on another origin:** set `APP_URL` or add the frontend origin to `CORS_ORIGIN`.

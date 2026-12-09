@@ -1,3 +1,4 @@
+import type { GenerationMode } from '../../shared/quality';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
@@ -43,6 +44,7 @@ export function HomeView() {
   const [prompt, setPrompt] = useState('');
   const [selectedStack, setSelectedStack] = useState<string[]>(['React', 'Tailwind', 'shadcn/ui']);
   const [model, setModel] = useState(defaultModel);
+  const [qualityMode, setQualityMode] = useState<GenerationMode>('professional');
   const [exampleIdx, setExampleIdx] = useState(0);
   const [importError, setImportError] = useState<string | null>(null);
   const [githubModalOpen, setGithubModalOpen] = useState(false);
@@ -73,7 +75,7 @@ export function HomeView() {
     if (!prompt.trim() || isPipelineRunning) return;
     const currentAttachments = attachments;
     setAttachments([]);
-    await generateApp(prompt.trim(), selectedStack, model, currentAttachments);
+    await generateApp(prompt.trim(), selectedStack, model, currentAttachments, qualityMode);
   };
 
   return (
@@ -216,6 +218,18 @@ export function HomeView() {
             </div>
 
             <div className="flex items-center gap-3 ml-auto">
+              <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+                Quality
+                <select
+                  value={qualityMode}
+                  onChange={(event) => setQualityMode(event.target.value as GenerationMode)}
+                  className="h-10 rounded-md border border-slate-300 bg-slate-100 px-2.5 text-sm dark:border-slate-700 dark:bg-slate-950"
+                >
+                  <option value="fast">Fast</option>
+                  <option value="professional">Professional</option>
+                  <option value="premium">Premium</option>
+                </select>
+              </label>
               <select
                 aria-label="Select model"
                 value={model}
