@@ -1,0 +1,27 @@
+{
+    "inlineChat.notebookAgent": true,
+    "chat.useNestedAgentsMdFiles": true,
+    "chat.experimental.useSkillAdherencePrompt": true,
+    "chat.includeReferencedInstructions": true,
+    "chat.mcp.assisted.nuget.enabled": true,
+    "chat.mcp.gallery.enabled": true,
+    "chat.mcp.discovery.enabled": {
+        "claude-desktop": true,
+        "windsurf": true,
+        "cursor-global": true,
+        "cursor-workspace": true
+    },
+    "chat.tools.terminal.outputDeltas": true,
+    "chat.tools.terminal.outputCompaction": true,
+    "chat.tools.terminal.ignoreDefaultAutoApproveRules": true,
+    "chat.tools.compressOutput.enabled": true,
+    "chat.viewSessions.sessionsList.enabled": true,
+    "chat.agentSessionProjection.enabled": true,
+    "chat.exitAfterDelegation": true,
+    "chat.viewProgressBadge.enabled": true,
+    "chat.restoreLastPanelSession": true,
+    "chat.unifiedAgentsBar.enabled": true,
+    "chat.editing.explainChanges.enabled": true,
+    "chat.checkpoints.showFileChanges": true,
+    "chat.agent.sandbox.network.allowLocalNetwork": true
+}
