@@ -33,6 +33,17 @@ export default defineConfig(() => {
         '@': import.meta.dirname,
       },
     },
+    optimizeDeps: {
+      // Include lazy workbench dependencies in the initial dev bundle.
+      include: [
+        '@monaco-editor/react',
+        '@xterm/addon-fit',
+        '@xterm/xterm',
+        'monaco-editor',
+        'react-resizable-panels',
+        'zod',
+      ],
+    },
     server: {
       allowedHosts: ['sb-2u2kydp9lywx.vercel.run'],
       // HMR is disabled in AI Studio via DISABLE_HMR env var.

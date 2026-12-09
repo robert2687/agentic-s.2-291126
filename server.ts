@@ -562,17 +562,30 @@ async function startServer() {
   });
 
   const httpServer = http.createServer(app);
+  const listen = () => new Promise<void>((resolve, reject) => {
+    httpServer.once('error', reject);
+    httpServer.listen(PORT, host, () => {
+      httpServer.off('error', reject);
+      resolve();
+    });
+  });
 
   // Frontend middleware / static serving
   if (!isProduction) {
     const hmrDisabled = process.env.DISABLE_HMR === 'true';
-    const vite = await createViteServer({
-      server: {
-        middlewareMode: true,
-        ws: hmrDisabled ? false : undefined,
-        hmr: hmrDisabled ? false : { server: httpServer },
-      },
-      appType: 'spa',
+    // Claim the port before starting Vite, so a failed second launch cannot touch the cache.
+    const vite = listen().then(() => {
+      const address = httpServer.address();
+      const port = address && typeof address !== 'string' ? address.port : PORT;
+      return createViteServer({
+        cacheDir: path.resolve('node_modules/.vite', `studio-${port}`),
+        server: {
+          middlewareMode: true,
+          ws: hmrDisabled ? false : { server: httpServer },
+          ...(hmrDisabled ? { hmr: false } : {}),
+        },
+        appType: 'spa',
+      });
     });
 
     if (hmrDisabled) {
@@ -647,7 +660,10 @@ export class ErrorOverlay extends HTMLElement {}
       });
     }
 
-    app.use(vite.middlewares);
+    app.use((req: Request, res: Response, next: NextFunction) => {
+      void vite.then((server) => server.middlewares(req, res, next)).catch(next);
+    });
+    await vite;
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
     const indexHtml = await readFile(path.join(distDir, 'index.html'), 'utf8');
@@ -660,11 +676,10 @@ export class ErrorOverlay extends HTMLElement {}
     app.get(['/index.html', '/'], sendIndex);
     app.use(express.static(distDir, { index: false }));
     app.get('*', sendIndex);
+    await listen();
   }
 
-  httpServer.listen(PORT, host, () => {
-    console.log(`Agentic Studio server listening on http://localhost:${PORT}`);
-  });
+  console.log(`Agentic Studio server listening on http://localhost:${PORT}`);
 }
 
 startServer().catch((err) => {

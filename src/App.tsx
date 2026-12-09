@@ -19,6 +19,26 @@ const ActiveSessionView = lazy(async () => ({
   default: (await import('./components/ActiveSessionView')).ActiveSessionView,
 }));
 
+class WorkbenchErrorBoundary extends React.Component<{ children: React.ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <div role="alert" className="space-y-3 p-6 text-sm">
+        <p>Studio couldn’t open the workbench.</p>
+        <button type="button" className="underline" onClick={() => window.location.reload()}>
+          Reload Studio
+        </button>
+      </div>
+    );
+  }
+}
+
 export default function App() {
   const activeNav = useStudioStore((s) => s.activeNav);
   const setActiveNav = useStudioStore((s) => s.setActiveNav);
@@ -195,9 +215,11 @@ export default function App() {
           {activeNav === 'home' && <HomeView />}
           {activeNav === 'projects' && <ProjectsView />}
           {activeNav === 'session' && (
-            <Suspense fallback={<p role="status" className="p-6 text-sm">Loading workbench…</p>}>
-              <ActiveSessionView />
-            </Suspense>
+            <WorkbenchErrorBoundary>
+              <Suspense fallback={<p role="status" className="p-6 text-sm">Loading workbench…</p>}>
+                <ActiveSessionView />
+              </Suspense>
+            </WorkbenchErrorBoundary>
           )}
           {activeNav === 'templates' && <TemplatesView />}
           {activeNav === 'knowledge' && <KnowledgeBaseView />}
