@@ -59,6 +59,7 @@ function buildSandboxedSrcDoc(
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta http-equiv="Content-Security-Policy" content="form-action 'none'" />
     <style>${safeCss}</style>
     <style>
       #__agentic_error_overlay {
@@ -436,11 +437,11 @@ export function PreviewFrame({ project }: { project: ProjectState }) {
     e.preventDefault();
     if (!refineText.trim() || isPipelineRunning) return;
     const msg = refineText.trim();
-    const atts = refineAttachments;
+    const attachments = refineAttachments;
     setRefineText('');
     setRefineAttachments([]);
     setRefineAttachError(null);
-    await refineActiveApp(msg, atts);
+    await refineActiveApp(msg, attachments);
   };
 
   const clampOffset = useCallback((x: number, y: number) => {
@@ -636,7 +637,7 @@ export function PreviewFrame({ project }: { project: ProjectState }) {
         ) : srcDoc ? (
           <iframe
             title="Sandboxed Live Preview"
-            sandbox="allow-scripts"
+            sandbox="allow-scripts allow-forms"
             srcDoc={srcDoc}
             className="w-full h-full border-0 bg-slate-950"
           />
@@ -686,7 +687,7 @@ export function PreviewFrame({ project }: { project: ProjectState }) {
                   ) : (
                     <FileText className="w-3 h-3 text-blue-400 shrink-0" />
                   )}
-                  <span className="max-w-[120px] truncate font-mono">{att.name}</span>
+                  <span className="max-w-30 truncate font-mono">{att.name}</span>
                   {att.kind === 'image' && att.assetBytes && (
                     <button
                       type="button"

@@ -74,6 +74,7 @@ export function baseTemplate(options?: {
     react: '^18.3.1',
     'react-dom': '^18.3.1',
     'lucide-react': ALLOWED_DEPS['lucide-react'],
+    zustand: ALLOWED_DEPS.zustand,
     clsx: ALLOWED_DEPS.clsx,
     'tailwind-merge': ALLOWED_DEPS['tailwind-merge'],
     'class-variance-authority': ALLOWED_DEPS['class-variance-authority'],

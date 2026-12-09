@@ -23,5 +23,6 @@
     "chat.unifiedAgentsBar.enabled": true,
     "chat.editing.explainChanges.enabled": true,
     "chat.checkpoints.showFileChanges": true,
-    "chat.agent.sandbox.network.allowLocalNetwork": true
+    "chat.agent.sandbox.network.allowLocalNetwork": true,
+    "cSpell.words": ["webcontainer"]
 }

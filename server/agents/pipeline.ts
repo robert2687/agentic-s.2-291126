@@ -182,6 +182,9 @@ const PipelineAnnotation = Annotation.Root({
 
 type PipelineState = typeof PipelineAnnotation.State;
 
+const PREVIEW_STATE_RULE =
+  'Render usable content or an empty state on first load. Local-only stores need no loading screen. If initialization is asynchronous, handle success and failure and always leave the loading state. Browser storage can be unavailable in the sandboxed preview, so keep the UI usable with in-memory state.';
+
 function trackUsage() {
   const usage: TokenUsage = {
     inputTokens: 0,
@@ -500,7 +503,8 @@ STRICT RULES:
 5. Treat the Design System as the visual contract: apply its palette, typography, and spacing consistently. Make the primary task and action immediately clear; use density and navigation appropriate to the product rather than adding an app shell by default. If choosing dark, scope the \`dark\` class to the app root; the host theme starts light.
 6. Give the product a distinct, cohesive composition. Avoid generic dashboard scaffolds, repeated same-size card grids, oversized KPI tiles, nested cards, decorative gradients/glows, and a dark theme unless the brief earns them. Use realistic, internally consistent data and a restrained accent color.
 7. Calculate every relative import from the importing file's directory, match file-name casing exactly, and ensure the target exists in the Architecture file tree. For example, \`src/components/layout/AppLayout.tsx\` reaches \`src/store/useAppStore.ts\` with \`../../store/useAppStore\`.
-8. Build crisp inline SVG charts or Tailwind UI directly—never import chart libraries.`;
+8. Build crisp inline SVG charts or Tailwind UI directly—never import chart libraries.
+9. ${PREVIEW_STATE_RULE}`;
 
     try {
       let parsedMap: Record<string, string> = {};
@@ -989,7 +993,8 @@ Output ONLY the files under src/ that need to change (do NOT output src/main.tsx
 <<<FILE: src/App.tsx>>>
 ...full updated file contents...
 <<<END>>>
-No markdown fences, no prose outside file blocks.`;
+No markdown fences, no prose outside file blocks.
+${PREVIEW_STATE_RULE}`;
 
   const srcFilesText = params.currentFiles
     .filter(
