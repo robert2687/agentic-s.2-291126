@@ -11,7 +11,7 @@ type RouteEvent = {
   model?: string; provider?: string; attempt?: number; durationMs?: number;
   status: 'running' | 'done' | 'error'; message: string;
 };
-type RoutingStage = { mode: GenerationMode; stage: GenerationStage; report: (event: RouteEvent) => void; preferred?: string; failed: Set<string> };
+type RoutingStage = { mode: GenerationMode; stage: GenerationStage; report: (event: RouteEvent) => void; preferred?: string; failed: Set<string>; plannerDeadline?: number };
 export const routingStage = new AsyncLocalStorage<RoutingStage>();
 
 const stageRoles: Record<GenerationStage, Role> = {
@@ -125,6 +125,9 @@ const preferred: Record<Role, RegExp> = {
   vision: /gemini.*pro|kimi|opus|sonnet|super-vl/,
 };
 
+const professionalPlannerAttemptMs = 45_000;
+const professionalPlannerBudgetMs = 90_000;
+
 function normalizeSpec(raw: string) {
   const { provider, model } = parseModelSpec(raw);
   return `${provider}:${model.replace(/^models\//, '')}`;
@@ -137,12 +140,18 @@ export async function routeCompletion(
   const stage = routingStage.getStore();
   if (!stage) throw new Error('Model routing requires a generation stage');
   options.signal?.throwIfAborted();
-  const configured = getConfiguration().priorities;
-  const discovered = Object.values(await discoverModels()).flat();
-  options.signal?.throwIfAborted();
   const role = stageRoles[stage.stage];
   const requiredVision = options.hasImages || role === 'vision';
   const explicit = !options.auto && options.model ? normalizeSpec(options.model) : undefined;
+  const concisePlanning = !explicit && stage.mode === 'professional' && stage.stage === 'planner';
+  const rawTimeout = Number(process.env.STUDIO_MODEL_TIMEOUT_MS);
+  const configuredTimeout = Number.isFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : 0;
+  const plannerDeadline = concisePlanning && !(configuredTimeout > 0)
+    ? (stage.plannerDeadline ??= Date.now() + professionalPlannerBudgetMs)
+    : undefined;
+  const configured = getConfiguration().priorities;
+  const discovered = Object.values(await discoverModels()).flat();
+  options.signal?.throwIfAborted();
   const priorities = [...(configured[`${stage.mode}.${stage.stage}`] ?? configured[stage.stage] ?? configured[role] ?? [])];
   if (stage.preferred && stage.preferred !== 'auto') priorities.push(normalizeSpec(stage.preferred));
   const minTier = stage.mode === 'fast' ? 0 : 1;
@@ -156,8 +165,10 @@ export async function routeCompletion(
     const pb = priority(b);
     if (pa !== pb) return pa - pb;
     const unhealthy = (model: Model) => (health.get(model.provider)?.unhealthyUntil ?? 0) > Date.now() ? 1 : 0;
-    const tier = stage.mode === 'fast' ? a.tier - b.tier : b.tier - a.tier;
+    const tier = stage.mode === 'fast' || concisePlanning ? a.tier - b.tier : b.tier - a.tier;
+    const slowPlanner = (model: Model) => concisePlanning && /step-5/.test(model.id) ? 1 : 0;
     return unhealthy(a) - unhealthy(b) || tier ||
+      slowPlanner(a) - slowPlanner(b) ||
       Number(preferred[role].test(b.id)) - Number(preferred[role].test(a.id)) || a.spec.localeCompare(b.spec);
   });
 
@@ -174,20 +185,25 @@ export async function routeCompletion(
   for (const [index, model] of candidates.entries()) {
     const attempt = index + 1;
     const started = Date.now();
+    const remaining = plannerDeadline === undefined ? Infinity : plannerDeadline - started;
+    if (remaining <= 0) {
+      throw new Error('No suitable model completed the planner stage: the 90-second planning budget was exhausted.');
+    }
     const previous = health.get(model.provider);
-    const configuredTimeout = Number(process.env.STUDIO_MODEL_TIMEOUT_MS);
     const base = configuredTimeout > 0 ? configuredTimeout : stage.mode === 'fast' ? 75_000 : 150_000;
-    const timeoutMs = Math.round(Math.min(base * 2, Math.max(base, (previous?.latency ?? 0) * 2)));
+    const timeoutMs = plannerDeadline !== undefined
+      ? Math.min(professionalPlannerAttemptMs, remaining)
+      : Math.round(Math.min(base * 2, Math.max(base, (previous?.latency ?? 0) * 2)));
     stage.report({ model: model.spec, provider: model.provider, attempt, status: 'running',
       message: failure ? `Trying ${model.spec} after ${failure.message}` : `Using ${model.spec}` });
 
     let chars = 0;
     let lastProgress = started;
+    const timeout = AbortSignal.timeout(timeoutMs);
     try {
-      const timeout = AbortSignal.timeout(timeoutMs);
       const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
       const result = await completeWith(model.spec, {
-        ...request(model), signal, timeoutMs,
+        ...request(model), signal, timeoutMs, concisePlanning,
         onDelta: (delta) => {
           chars += delta.length;
           if (Date.now() - lastProgress < 8_000) return;
@@ -208,7 +224,8 @@ export async function routeCompletion(
       return { ...result, routedModel: model.spec };
     } catch (error) {
       options.signal?.throwIfAborted();
-      failure = error instanceof Error ? error : new Error(String(error));
+      failure = timeout.aborted ? new Error(`Timed out after ${Math.round(timeoutMs / 1000)} seconds`) :
+        error instanceof Error ? error : new Error(String(error));
       const failures = (previous?.failures ?? 0) + 1;
       health.set(model.provider, { state: 'degraded', failures,
         unhealthyUntil: failures >= 2 ? Date.now() + 60_000 : 0, latency: previous?.latency });

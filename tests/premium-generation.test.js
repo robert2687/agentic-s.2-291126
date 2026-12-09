@@ -51,6 +51,39 @@ test('premium model routing validates discovered models and never downgrades to 
   }
 });
 
+test('Professional Auto planning starts with a qualified faster model and bounds retries', async () => {
+  const previousTimeout = process.env.STUDIO_MODEL_TIMEOUT_MS;
+  delete process.env.STUDIO_MODEL_TIMEOUT_MS;
+  initProviders({ NVIDIA_API_KEY: 'test-key' });
+  const provider = getProvider('nvidia');
+  const lightning = 'nvidia/nemotron-3.5-lightning-30b-a3b';
+  const ultra = 'nvidia/nemotron-3-ultra-550b-a55b';
+  const step = 'stepfun-ai/step-5-preview';
+  provider.listModels = async () => ['nvidia/nemotron-3.5-bolt-e4b', step, ultra, lightning];
+  const attempts = [];
+  provider.complete = async ({ model, concisePlanning, timeoutMs, maxTokens }) => {
+    attempts.push({ model, concisePlanning, timeoutMs, maxTokens });
+    if (model === lightning) throw new Error('Temporary service failure');
+    return { text: 'Plan ready' };
+  };
+  const scope = { mode: 'professional', stage: 'planner', failed: new Set(), report() {} };
+  const request = () => generateText({
+    autoFallback: true, model: 'auto', prompt: 'Build a task list', systemInstruction: 'Plan', maxTokens: 2048,
+  });
+  try {
+    expect(await routingStage.run(scope, request)).toBe('Plan ready');
+    expect(attempts.map(({ model }) => model)).toEqual([lightning, ultra]);
+    expect(attempts.every(({ concisePlanning, timeoutMs, maxTokens }) =>
+      concisePlanning && timeoutMs === 45_000 && maxTokens === 2_048)).toBe(true);
+    await expect(routingStage.run({ ...scope, plannerDeadline: Date.now() - 1 }, request))
+      .rejects.toThrow('90-second planning budget was exhausted');
+    expect(attempts).toHaveLength(2);
+  } finally {
+    if (previousTimeout !== undefined) process.env.STUDIO_MODEL_TIMEOUT_MS = previousTimeout;
+    initProviders(process.env, { allowEmpty: true });
+  }
+});
+
 const fixture = `import React, { useEffect, useState } from 'react';
 import { apiRequest } from './lib/api';
 export default function App() {

@@ -5,6 +5,7 @@ const BASE_URL = 'https://integrate.api.nvidia.com/v1'; // OpenAI-compatible end
 const MAX_RETRIES = 4;
 const DEFAULT_REQUEST_TIMEOUT_MS = 120_000;
 const NEMOTRON_MODEL = 'nvidia/nemotron-3-ultra-550b-a55b';
+const LIGHTNING_MODEL = 'nvidia/nemotron-3.5-lightning-30b-a3b';
 const NEMOTRON_MAX_TOKENS = 16_384;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -86,7 +87,11 @@ export class NvidiaProvider implements LLMProvider {
 
       if (isNemotron) {
         payload.top_p = 0.95;
-        payload.chat_template_kwargs = { enable_thinking: true };
+        payload.chat_template_kwargs = { enable_thinking: !req.concisePlanning };
+      }
+
+      if (req.model === LIGHTNING_MODEL && req.concisePlanning) {
+        payload.reasoning_budget = 384;
       }
 
       if (req.responseMimeType === 'application/json') {

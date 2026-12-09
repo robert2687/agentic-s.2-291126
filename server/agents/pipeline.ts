@@ -273,6 +273,8 @@ type PipelineState = typeof PipelineAnnotation.State;
 const PREVIEW_STATE_RULE =
   'Render usable content or an empty state on first load. Local-only stores need no loading screen. If initialization is asynchronous, handle success and failure and always leave the loading state. Browser storage can be unavailable in the sandboxed preview, so keep the UI usable with in-memory state.';
 
+const CONCISE_PRD_RULE = 'Return only the PRD JSON. Use short, specific statements for features, user flows, and constraints. Include every essential requirement. Omit implementation plans and commentary.';
+
 function trackUsage() {
   const usage: TokenUsage = {
     inputTokens: 0,
@@ -336,9 +338,10 @@ function createGraphNodes(
       const prd = await generateStructuredJson({
         onUsage,
         model: cfg.model,
-        systemInstruction: cfg.systemPrompt,
+        systemInstruction: `${cfg.systemPrompt}\n${CONCISE_PRD_RULE}`,
         attachments: state.attachments,
         temperature: cfg.temperature,
+        maxTokens: state.mode === 'premium' ? 4_096 : 2_048,
         signal,
         autoFallback: cfg.autoFallback,
         autoFallbacks,
@@ -1148,9 +1151,10 @@ export async function runRefinementPipeline(params: {
   const updatedPrd = await maintenanceStage('planner', mode, failed, emit, () => generateStructuredJson({
     onUsage,
     model: plannerCfg.model,
-    systemInstruction: plannerCfg.systemPrompt,
+    systemInstruction: `${plannerCfg.systemPrompt}\n${CONCISE_PRD_RULE}`,
     attachments: params.attachments,
     temperature: plannerCfg.temperature,
+    maxTokens: mode === 'premium' ? 4_096 : 2_048,
     signal: params.signal,
     autoFallback: plannerCfg.autoFallback,
     autoFallbacks,

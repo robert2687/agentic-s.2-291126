@@ -16,6 +16,7 @@ export interface CompletionRequest {
   maxTokens?: number;
   signal?: AbortSignal;
   timeoutMs?: number;
+  concisePlanning?: boolean;
   onDelta?: (text: string) => void;
   responseMimeType?: 'application/json' | 'text/plain';
   responseSchema?: Record<string, unknown>;

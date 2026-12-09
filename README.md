@@ -82,7 +82,7 @@ Studio discovers models from NVIDIA NIM, Google Gemini, Anthropic, OpenAI, and O
 | `MODEL_PLANNER`, `MODEL_DESIGNER`, `MODEL_ARCHITECT`, `MODEL_CODER`, `MODEL_PATCHER` | Preferred discovered model for a stage. |
 | `STUDIO_MODEL_PRIORITIES` | JSON mapping of stage, role, or mode-and-stage to ordered provider-qualified IDs. For example, `{"premium.coder":["anthropic:claude-opus-5"],"vision":["nvidia:moonshotai/kimi-k3.1-pro"]}`. IDs must be available to the configured key. |
 | `STUDIO_MODEL_CAPABILITIES` | JSON overrides for discovered models. Each value has a tier `0`–`2` and roles chosen from `reasoning`, `design`, `coding`, `structured`, and `vision`. |
-| `STUDIO_MODEL_TIMEOUT_MS` | Baseline per-model timeout. The default is 75 seconds for Fast and 150 seconds for other modes. The router adapts it to observed latency. |
+| `STUDIO_MODEL_TIMEOUT_MS` | Baseline per-model timeout. Defaults to 75 seconds for Fast and 150 seconds for other modes, adjusted for observed latency. Professional Auto planning defaults to 45 seconds per attempt and a 90-second total budget. |
 | `NVIDIA_REQUEST_TIMEOUT_MS` | Optional NVIDIA request timeout override in milliseconds. |
 | `STUDIO_PROFESSIONAL_VISUAL_THRESHOLD`, `STUDIO_PREMIUM_VISUAL_THRESHOLD` | Visual score targets. Defaults are 75 and 87. |
 | `STUDIO_PROFESSIONAL_REFINEMENTS`, `STUDIO_PREMIUM_REFINEMENTS` | Maximum QA refinements. Defaults are 1 and 2. |
