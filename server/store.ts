@@ -641,8 +641,9 @@ function readDiskStore(): StudioDiskStore {
     const parsed = JSON.parse(raw) as Partial<StudioDiskStore>;
     const storedAgents =
       Array.isArray(parsed.agents) && parsed.agents.length === 5 ? parsed.agents : null;
-    const untouchedDefaults =
-      storedAgents?.every((agent) => agent.model === getDefaultModelForAgent(agent.id)) ?? false;
+    const previousDefaultModels = storedAgents?.every(
+      (agent) => agent.model === 'nvidia:stepfun-ai/step-5-preview'
+    );
     const defaultAgents = getDefaultAgentConfigs();
     const defaultPrompts = new Map(defaultAgents.map((agent) => [agent.id, agent.systemPrompt]));
     const migratedAgents = storedAgents?.map((agent) => {
@@ -657,7 +658,7 @@ function readDiskStore(): StudioDiskStore {
         agent.systemPrompt === currentPrompt ||
         agent.systemPrompt === LEGACY_DEFAULT_PROMPTS[agent.id];
       const shouldMigrateDefault =
-        legacyDefaultModels.has(agent.model) &&
+        (previousDefaultModels || legacyDefaultModels.has(agent.model)) &&
         hasDefaultPrompt;
       return {
         ...agent,
@@ -670,7 +671,7 @@ function readDiskStore(): StudioDiskStore {
     });
     return {
       projects: Array.isArray(parsed.projects) ? parsed.projects : createSeedProjects(),
-      agents: storedAgents && !untouchedDefaults ? migratedAgents ?? defaultAgents : defaultAgents,
+      agents: migratedAgents ?? defaultAgents,
       deletedProjects: parsed.deletedProjects,
     };
   } catch (error) {

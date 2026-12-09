@@ -60,7 +60,7 @@ The server loads `.env.development.local` and `.env`. Keep API keys in the serve
 
 ## Model configuration
 
-Agentic Studio supports NVIDIA NIM and Gemini. The default **Auto · per-agent** mode uses each pipeline agent's configured model; agents set to Auto use their provider-aware server default. If a request times out, Auto retries once with a faster model (or a vision-capable model when images are attached). Configure individual models in **Agents**, or choose one model for the whole pipeline in **Settings** or the generation screen. With NVIDIA configured and no model override, the server default is **Step 5 Preview** (`stepfun-ai/step-5-preview`). It is a reasoning model, so generation may take longer than faster models.
+Agentic Studio supports NVIDIA NIM and Gemini. The default **Auto · per-agent** mode uses each pipeline agent's configured model; agents set to Auto use their provider-aware server default. If a request times out, Auto tries an alternate model and reuses that fallback for later calls to the same model in the run. Image requests use a separate fallback so they retain vision support. Configure individual models in **Agents**, or choose one model for the whole pipeline in **Settings** or the generation screen. With NVIDIA configured and no model override, the server default is **Nemotron 3.5 Bolt E4B** (`nvidia/nemotron-3.5-bolt-e4b`) for text requests. Auto routes image requests from this text model to a vision-capable model.
 
 Optional model settings:
 
@@ -142,7 +142,7 @@ shared/               Shared schemas and TypeScript types
 ## Troubleshooting
 
 - **No model provider is available:** set `NVIDIA_API_KEY` or `GEMINI_API_KEY` in `.env`, then restart the server. Check provider status in **Settings**.
-- **Generation is slow or times out:** Step 5 Preview is reasoning-heavy. Try a faster model in **Settings** or increase `NVIDIA_REQUEST_TIMEOUT_MS`.
+- **Generation is slow or times out:** Use **Auto · per-agent** to let the run reuse a fallback. Check for model overrides in **Agents** and **Settings**.
 - **Live preview cannot start:** open **Settings → Run Diagnostics**. The browser needs `SharedArrayBuffer` and the `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` headers. Preserve these headers if using a reverse proxy.
 - **The app is hosted on another origin:** set `APP_URL` or add the frontend origin to `CORS_ORIGIN`.
 

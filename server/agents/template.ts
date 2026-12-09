@@ -10,6 +10,7 @@ export const ALLOWED_DEPS: Record<string, string> = {
   'tailwind-merge': '^3.7.1',
   'class-variance-authority': '^0.7.1',
   '@radix-ui/react-slot': '^1.1.0',
+  '@radix-ui/react-select': '2.4.2',
 };
 
 /** Files the model must never overwrite so generated projects stay bootable. */
@@ -77,6 +78,7 @@ export function baseTemplate(options?: {
     'tailwind-merge': ALLOWED_DEPS['tailwind-merge'],
     'class-variance-authority': ALLOWED_DEPS['class-variance-authority'],
     '@radix-ui/react-slot': ALLOWED_DEPS['@radix-ui/react-slot'],
+    '@radix-ui/react-select': ALLOWED_DEPS['@radix-ui/react-select'],
     ...options?.extraDeps,
   };
 

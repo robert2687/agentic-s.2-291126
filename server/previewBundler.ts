@@ -4,10 +4,12 @@ import { createRequire } from 'module';
 import path from 'path';
 import { compile as compileTailwind } from 'tailwindcss';
 import type { BundleResponse, ProjectFile } from '../shared/types.js';
+import { ALLOWED_DEPS } from './agents/template.js';
 
 const require = createRequire(import.meta.url);
 const workspaceRoot = process.cwd();
 const nodeModulesDir = path.join(workspaceRoot, 'node_modules');
+const allowedRoots = ['react', 'react-dom', ...Object.keys(ALLOWED_DEPS)];
 const VIRTUAL_SOURCE_EXTENSIONS = ['.tsx', '.ts', '.jsx', '.js', '.css', '.json'];
 const RELATIVE_IMPORT_PATTERN =
   /(\b(?:from\s*|import\s*(?:\(\s*)?|require\s*\(\s*)["'])(\.{1,2}\/[^"']+)(["'])/g;
@@ -236,16 +238,6 @@ if (rootEl) {
 
         // Resolve allowed UI/runtime dependencies from host workspace node_modules
         const barePkg = args.path;
-        const allowedRoots = [
-          'react',
-          'react-dom',
-          'lucide-react',
-          'clsx',
-          'tailwind-merge',
-          'zustand',
-          'class-variance-authority',
-          '@radix-ui/react-slot',
-        ];
         if (
           allowedRoots.some((root) => barePkg === root || barePkg.startsWith(`${root}/`))
         ) {

@@ -42,12 +42,6 @@ interface ProjectCache {
 const LS_THEME_KEY = 'agentic-studio:theme';
 const LS_MODEL_KEY = 'agentic-studio:default-model';
 const DEFAULT_MODEL = AUTO_MODEL_ID;
-const PREVIOUS_DEFAULT_MODELS = new Set([
-  'nvidia:stepfun-ai/step-5-preview',
-  'nvidia:nvidia/nemotron-3-ultra-550b-a55b',
-  'nvidia:nvidia/nemotron-3.5-bolt-e4b',
-]);
-
 function readPreference(key: string) {
   try {
     return localStorage.getItem(key);
@@ -57,8 +51,7 @@ function readPreference(key: string) {
 }
 
 function getPreferredModel(): string {
-  const stored = readPreference(LS_MODEL_KEY);
-  return stored && !PREVIOUS_DEFAULT_MODELS.has(stored) ? stored : DEFAULT_MODEL;
+  return readPreference(LS_MODEL_KEY) || DEFAULT_MODEL;
 }
 
 export const AVAILABLE_MODELS = [
@@ -73,11 +66,11 @@ export const AVAILABLE_MODELS = [
   },
   {
     id: 'nvidia:stepfun-ai/step-5-preview',
-    label: 'NVIDIA NIM Step 5 Preview (Default)',
+    label: 'NVIDIA NIM Step 5 Preview',
   },
   {
     id: 'nvidia:nvidia/nemotron-3.5-bolt-e4b',
-    label: 'NVIDIA Nemotron 3.5 Bolt E4B (Fast)',
+    label: 'NVIDIA Nemotron 3.5 Bolt E4B (Default)',
   },
   {
     id: 'nvidia:nvidia/nemotron-3.5-lightning-30b-a3b',
@@ -1191,7 +1184,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
           projects: nextProjects,
           isPipelineRunning: false,
           currentAgent: null,
-          pipelineError: finalCompleted.escalated ? 'Patcher escalated after 3 attempts.' : null,
+          pipelineError: finalCompleted.escalated ? 'Build could not be repaired. Review the build errors.' : null,
         };
       });
       if (needsSave) {
@@ -1199,10 +1192,17 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
       } else {
         persistProjects(get().projects);
       }
-      get().appendTerminalLine(
-        `\x1b[32m[ready]\x1b[0m "${finalCompleted.name}" compiled cleanly (${finalCompleted.files.length} files).`
-      );
-      get().appendOutputLine(`Generation complete: "${finalCompleted.name}" (${finalCompleted.files.length} files).`);
+      const fileCount = `${finalCompleted.files.length} files`;
+      if (finalCompleted.status === 'Error') {
+        const detail = `Generation saved with build errors: "${finalCompleted.name}" (${fileCount}).`;
+        get().appendTerminalLine(`\x1b[31m[build error]\x1b[0m ${detail}`);
+        get().appendOutputLine(detail);
+      } else {
+        get().appendTerminalLine(
+          `\x1b[32m[ready]\x1b[0m "${finalCompleted.name}" compiled cleanly (${fileCount}).`
+        );
+        get().appendOutputLine(`Generation complete: "${finalCompleted.name}" (${fileCount}).`);
+      }
     } catch (err) {
       const aborted = abort.signal.aborted;
       const msg = aborted

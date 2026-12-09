@@ -1,5 +1,11 @@
 // Pre-bundled shadcn/ui components (JavaScript/JSX). No backticks or ${} inside the strings below.
-import type { Files } from './template.js';
+import path from 'node:path';
+import type { ProjectFile } from '../../shared/types.js';
+import { ALLOWED_DEPS, type Files } from './template.js';
+
+const SELECT_FILE = 'src/components/ui/select.jsx';
+const SELECT_MODULE = 'src/components/ui/select';
+const SELECT_DEP = '@radix-ui/react-select';
 
 export const SHADCN_FILES: Files = {
   'src/lib/utils.js': `import { clsx } from "clsx";
@@ -192,4 +198,94 @@ AlertDescription.displayName = "AlertDescription";
 
 export { Alert, AlertTitle, AlertDescription };
 `,
+  [SELECT_FILE]: `import * as React from "react";
+import * as Primitive from "@radix-ui/react-select";
+import { Check, ChevronDown, ChevronUp } from "lucide-react";
+import { cn } from "@/lib/utils";
+
+const Select = Primitive.Root;
+const SelectGroup = Primitive.Group;
+const SelectValue = Primitive.Value;
+
+const SelectTrigger = React.forwardRef(({ className, children, ...props }, ref) => (
+  <Primitive.Trigger ref={ref} className={cn("flex h-10 w-full items-center justify-between gap-2 rounded-md border border-input bg-background px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50", className)} {...props}>
+    {children}
+    <Primitive.Icon asChild><ChevronDown className="size-4 shrink-0 opacity-60" /></Primitive.Icon>
+  </Primitive.Trigger>
+));
+SelectTrigger.displayName = "SelectTrigger";
+
+const SelectContent = React.forwardRef(({ className, children, position = "popper", ...props }, ref) => (
+  <Primitive.Portal>
+    <Primitive.Content ref={ref} position={position} className={cn("z-50 max-h-[var(--radix-select-content-available-height)] min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-md border bg-card text-card-foreground shadow-md", className)} {...props}>
+      <Primitive.ScrollUpButton className="flex items-center justify-center py-1"><ChevronUp className="size-4" /></Primitive.ScrollUpButton>
+      <Primitive.Viewport className="p-1">{children}</Primitive.Viewport>
+      <Primitive.ScrollDownButton className="flex items-center justify-center py-1"><ChevronDown className="size-4" /></Primitive.ScrollDownButton>
+    </Primitive.Content>
+  </Primitive.Portal>
+));
+SelectContent.displayName = "SelectContent";
+
+const SelectItem = React.forwardRef(({ className, children, ...props }, ref) => (
+  <Primitive.Item ref={ref} className={cn("relative flex cursor-default select-none items-center rounded-sm py-1.5 pl-2 pr-8 text-sm outline-none data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground data-[disabled]:opacity-50", className)} {...props}>
+    <Primitive.ItemText>{children}</Primitive.ItemText>
+    <Primitive.ItemIndicator className="absolute right-2 flex items-center"><Check className="size-4" /></Primitive.ItemIndicator>
+  </Primitive.Item>
+));
+SelectItem.displayName = "SelectItem";
+
+const SelectLabel = React.forwardRef(({ className, ...props }, ref) => (
+  <Primitive.Label ref={ref} className={cn("px-2 py-1.5 text-sm font-semibold", className)} {...props} />
+));
+SelectLabel.displayName = "SelectLabel";
+
+const SelectSeparator = React.forwardRef(({ className, ...props }, ref) => (
+  <Primitive.Separator ref={ref} className={cn("my-1 h-px bg-border", className)} {...props} />
+));
+SelectSeparator.displayName = "SelectSeparator";
+
+export { Select, SelectGroup, SelectValue, SelectTrigger, SelectContent, SelectItem, SelectLabel, SelectSeparator };
+`,
 };
+
+
+export function restoreMissingSelect(files: ProjectFile[]): {
+  files: ProjectFile[];
+  changedPaths: string[];
+} {
+  const componentExists = files.some((file) =>
+    /^src\/components\/ui\/select(?:\/index)?\.[jt]sx?$/.test(file.path)
+  );
+  const referenced = !componentExists && files.some((file) => {
+    if (!/\.[jt]sx?$/.test(file.path)) return false;
+    const imports = file.content.matchAll(/\b(?:from\s*|import\s*(?:\(\s*)?)["']([^"']+)["']/g);
+    for (const [, specifier] of imports) {
+      const target = specifier.startsWith('@/')
+        ? `src/${specifier.slice(2)}`
+        : specifier.startsWith('.')
+          ? path.posix.normalize(path.posix.join(path.posix.dirname(file.path), specifier))
+          : '';
+      // The bundled module is JSX. Leave explicitly requested other filenames to the Patcher.
+      if (target === SELECT_MODULE || target === SELECT_FILE) return true;
+    }
+    return false;
+  });
+  if (!referenced) return { files, changedPaths: [] };
+
+  const changedPaths = [SELECT_FILE];
+  const nextFiles = files.map((file) => {
+    if (file.path !== 'package.json') return file;
+    try {
+      const manifest = JSON.parse(file.content);
+      if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) return file;
+      if (manifest.dependencies?.[SELECT_DEP]) return file;
+      manifest.dependencies = { ...manifest.dependencies, [SELECT_DEP]: ALLOWED_DEPS[SELECT_DEP] };
+      changedPaths.push(file.path);
+      return { ...file, content: JSON.stringify(manifest, null, 2) + '\n' };
+    } catch {
+      return file;
+    }
+  });
+  nextFiles.push({ path: SELECT_FILE, content: SHADCN_FILES[SELECT_FILE], language: 'javascript' });
+  return { files: nextFiles, changedPaths };
+}

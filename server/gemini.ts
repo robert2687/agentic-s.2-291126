@@ -19,19 +19,17 @@ function ensureProvidersInitialized(): void {
   }
 }
 
-/** NVIDIA-first default model used when no explicit model is configured. */
-export const NVIDIA_DEFAULT_MODEL = 'nvidia:stepfun-ai/step-5-preview';
+export const NVIDIA_DEFAULT_MODEL = 'nvidia:nvidia/nemotron-3.5-bolt-e4b';
+const NVIDIA_TEXT_FALLBACK = 'nvidia:nvidia/nemotron-3.5-lightning-30b-a3b';
+const NVIDIA_VISION_MODEL = 'nvidia:moonshotai/kimi-k3.1-pro';
+const NVIDIA_VISION_FALLBACK = 'nvidia:nvidia/nemotron-3-nano-omni-30b-a3b-reasoning';
 
-/**
- * Recommended NVIDIA NIM defaults per agent. Used when the Gemini provider is not configured.
- * These match the target NVIDIA-first deployment.
- */
 export const NVIDIA_AGENT_DEFAULTS: Record<AgentId, string> = {
-  planner: 'nvidia:stepfun-ai/step-5-preview',
-  designer: 'nvidia:stepfun-ai/step-5-preview',
-  architect: 'nvidia:stepfun-ai/step-5-preview',
-  coder: 'nvidia:stepfun-ai/step-5-preview',
-  patcher: 'nvidia:stepfun-ai/step-5-preview',
+  planner: NVIDIA_DEFAULT_MODEL,
+  designer: NVIDIA_DEFAULT_MODEL,
+  architect: NVIDIA_DEFAULT_MODEL,
+  coder: NVIDIA_DEFAULT_MODEL,
+  patcher: NVIDIA_DEFAULT_MODEL,
 };
 
 /** Gemini fallbacks per agent (used only when Gemini is configured and NVIDIA is not). */
@@ -168,26 +166,61 @@ function isAbortOrFatalError(err: Error): boolean {
   );
 }
 
-function getAutoTimeoutFallback(modelSpec: string, hasImages: boolean): string | undefined {
-  const { provider, model } = parseModelSpec(modelSpec);
-  const fallback =
-    provider === 'nvidia'
-      ? hasImages
-        ? 'nvidia:moonshotai/kimi-k3.1-pro'
-        : 'nvidia:nvidia/nemotron-3.5-lightning-30b-a3b'
-      : provider === 'gemini'
-        ? 'gemini-2.5-flash'
-        : undefined;
-  return fallback && parseModelSpec(fallback).model !== model ? fallback : undefined;
-}
-
-export interface TextGenerationOptions {
-  model?: string;
+type AutoRecoveryOptions = {
   autoFallback?: boolean;
   onAutoFallback?: (timedOutModel: string, fallbackModel: string) => void;
+  autoFallbacks?: Map<string, string>;
+  attachments?: AttachmentPayload[];
+};
+
+function recoveryKey(spec: string, hasImages: boolean) {
+  const { provider, model } = parseModelSpec(spec);
+  return `${hasImages ? 'vision' : 'text'}:${provider}:${model}`;
+}
+
+function resolveCompletionSpec(model: string | undefined, options: AutoRecoveryOptions) {
+  let { effectiveSpec } = resolveProviderSpec(model);
+  if (!options.autoFallback) return effectiveSpec;
+
+  const hasImages = options.attachments?.some((attachment) => attachment.kind === 'image') ?? false;
+  const { provider, model: id } = parseModelSpec(effectiveSpec);
+  if (hasImages && provider === 'nvidia' && [NVIDIA_DEFAULT_MODEL, NVIDIA_TEXT_FALLBACK].some(
+    (spec) => parseModelSpec(spec).model === id
+  )) {
+    effectiveSpec = NVIDIA_VISION_MODEL;
+  }
+
+  let recoveredModel = options.autoFallbacks?.get(recoveryKey(effectiveSpec, hasImages));
+  while (recoveredModel) {
+    effectiveSpec = recoveredModel;
+    recoveredModel = options.autoFallbacks?.get(recoveryKey(effectiveSpec, hasImages));
+  }
+  return effectiveSpec;
+}
+
+function recoverTimedOutModel(spec: string, options: AutoRecoveryOptions) {
+  if (!options.autoFallback) return undefined;
+  const hasImages = options.attachments?.some((attachment) => attachment.kind === 'image') ?? false;
+  const { provider } = parseModelSpec(spec);
+  const candidates = provider === 'nvidia'
+    ? hasImages ? [NVIDIA_VISION_MODEL, NVIDIA_VISION_FALLBACK] : [NVIDIA_DEFAULT_MODEL, NVIDIA_TEXT_FALLBACK]
+    : ['gemini-2.5-flash'];
+  const currentKey = recoveryKey(spec, hasImages);
+  const fallback = candidates.find((candidate) => {
+    const key = recoveryKey(candidate, hasImages);
+    return key !== currentKey && !options.autoFallbacks?.has(key);
+  });
+  if (fallback) {
+    options.autoFallbacks?.set(currentKey, fallback);
+    options.onAutoFallback?.(spec, fallback);
+  }
+  return fallback;
+}
+
+export interface TextGenerationOptions extends AutoRecoveryOptions {
+  model?: string;
   systemInstruction: string;
   prompt: string;
-  attachments?: AttachmentPayload[];
   temperature?: number;
   maxTokens?: number;
   signal?: AbortSignal;
@@ -228,7 +261,7 @@ export async function generateText(options: TextGenerationOptions): Promise<stri
   if (options.signal?.aborted) {
     throw new DOMException('Request aborted', 'AbortError');
   }
-  const { effectiveSpec } = resolveProviderSpec(options.model);
+  const effectiveSpec = resolveCompletionSpec(options.model, options);
   const userMsg = buildUserPayload(options.prompt, options.attachments);
   const request: Omit<CompletionRequest, 'model'> = {
     messages: [
@@ -244,14 +277,10 @@ export async function generateText(options: TextGenerationOptions): Promise<stri
     result = await completeWith(effectiveSpec, request);
   } catch (err) {
     const error = err instanceof Error ? err : new Error(String(err));
-    const fallback = options.autoFallback && /timed out after \d+ ms/i.test(error.message)
-      ? getAutoTimeoutFallback(
-          effectiveSpec,
-          options.attachments?.some((attachment) => attachment.kind === 'image') ?? false
-        )
+    const fallback = /timed out after \d+ ms/i.test(error.message) && !options.signal?.aborted
+      ? recoverTimedOutModel(effectiveSpec, options)
       : undefined;
     if (!fallback) throw error;
-    options.onAutoFallback?.(effectiveSpec, fallback);
     result = await completeWith(fallback, request);
   }
 
@@ -259,13 +288,10 @@ export async function generateText(options: TextGenerationOptions): Promise<stri
   return result.text;
 }
 
-export interface StructuredGeminiOptions<T> {
+export interface StructuredGeminiOptions<T> extends AutoRecoveryOptions {
   model?: string;
-  autoFallback?: boolean;
-  onAutoFallback?: (timedOutModel: string, fallbackModel: string) => void;
   systemInstruction: string;
   prompt: string;
-  attachments?: AttachmentPayload[];
   temperature?: number;
   maxTokens?: number;
   signal?: AbortSignal;
@@ -290,9 +316,8 @@ export interface StructuredGeminiOptions<T> {
 export async function generateStructuredJson<T>(
   options: StructuredGeminiOptions<T>
 ): Promise<T> {
-  const resolved = resolveProviderSpec(options.model);
-  let effectiveSpec = resolved.effectiveSpec;
-  let provider = resolved.provider;
+  let effectiveSpec = resolveCompletionSpec(options.model, options);
+  let provider = parseModelSpec(effectiveSpec).provider;
   const maxRetries = options.maxRetries ?? 2;
   let lastError: Error | null = null;
   let autoFallbackAttempted = false;
@@ -367,14 +392,10 @@ export async function generateStructuredJson<T>(
     } catch (err) {
       lastError = err instanceof Error ? err : new Error(String(err));
       if (/timed out after \d+ ms/i.test(lastError.message)) {
-        const fallback = options.autoFallback && !autoFallbackAttempted
-          ? getAutoTimeoutFallback(
-              effectiveSpec,
-              options.attachments?.some((attachment) => attachment.kind === 'image') ?? false
-            )
+        const fallback = !autoFallbackAttempted && !options.signal?.aborted
+          ? recoverTimedOutModel(effectiveSpec, options)
           : undefined;
         if (!fallback) throw lastError;
-        options.onAutoFallback?.(effectiveSpec, fallback);
         effectiveSpec = fallback;
         provider = parseModelSpec(fallback).provider;
         autoFallbackAttempted = true;
