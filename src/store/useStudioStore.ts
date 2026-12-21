@@ -1,3 +1,4 @@
+// cSpell:words webcontainer
 import { isGenerationAsset } from '../../shared/projectAssets';
 import type { GenerationMode, GenerationStage } from '../../shared/quality';
 import { create } from 'zustand';

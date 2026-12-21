@@ -49,6 +49,8 @@ import { validateProviderBaseUrl } from './server/llm/providerHttp.js';
 import { bundleProjectFiles } from './server/previewBundler.js';
 import { configuredAccounts, requireStudioAccount, studioAccount } from './server/access.js';
 import { hasSupabaseConfig, studioStore } from './server/store.js';
+import { promptKnowledgeStore, type PromptAssignment } from './server/promptKnowledgeStore.js';
+import { completeWith } from './server/llm/registry.js';
 
 loadEnv({ path: ['.env.development.local', '.env'] });
 
@@ -540,6 +542,169 @@ async function startServer() {
         writeSse(res, 'pipeline_error', { error: message });
       }
       if (!res.writableEnded) res.end();
+    }
+  });
+
+  app.get('/api/prompts', (_req: Request, res: Response) => {
+    res.json({ prompts: promptKnowledgeStore.listPrompts() });
+  });
+
+  app.post('/api/prompts', (req: Request, res: Response) => {
+    const { name, description, content, tags } = req.body ?? {};
+    if (typeof name !== 'string' || !name.trim() || typeof content !== 'string') {
+      res.status(400).json({ error: 'Name and content are required.' });
+      return;
+    }
+    res.status(201).json({ prompt: promptKnowledgeStore.createPrompt({ name: name.trim(), description, content, tags }) });
+  });
+
+  app.put('/api/prompts/:id', (req: Request, res: Response) => {
+    const prompt = promptKnowledgeStore.updatePrompt(req.params.id, req.body ?? {});
+    if (!prompt) {
+      res.status(404).json({ error: 'Prompt not found' });
+      return;
+    }
+    res.json({ prompt });
+  });
+
+  app.post('/api/prompts/:id/duplicate', (req: Request, res: Response) => {
+    const prompt = promptKnowledgeStore.duplicatePrompt(req.params.id);
+    if (!prompt) {
+      res.status(404).json({ error: 'Prompt not found' });
+      return;
+    }
+    res.status(201).json({ prompt });
+  });
+
+  app.delete('/api/prompts/:id', (req: Request, res: Response) => {
+    if (!promptKnowledgeStore.deletePrompt(req.params.id)) {
+      res.status(404).json({ error: 'Prompt not found' });
+      return;
+    }
+    res.status(204).end();
+  });
+
+  app.post('/api/prompts/:id/restore/:version', (req: Request, res: Response) => {
+    const prompt = promptKnowledgeStore.restorePromptVersion(req.params.id, Number(req.params.version));
+    if (!prompt) {
+      res.status(404).json({ error: 'Prompt or version not found' });
+      return;
+    }
+    res.json({ prompt });
+  });
+
+  app.get('/api/knowledge/:projectId', (req: Request, res: Response) => {
+    res.json({ documents: promptKnowledgeStore.listDocuments(req.params.projectId) });
+  });
+
+  app.put('/api/knowledge/:projectId', (req: Request, res: Response) => {
+    const document = promptKnowledgeStore.upsertDocument({ ...req.body, projectId: req.params.projectId });
+    if (!document) {
+      res.status(404).json({ error: 'Document not found' });
+      return;
+    }
+    res.json({ document });
+  });
+
+  app.post('/api/knowledge/:projectId', (req: Request, res: Response) => {
+    const { title, content, type } = req.body ?? {};
+    if (typeof title !== 'string' || typeof content !== 'string' || typeof type !== 'string') {
+      res.status(400).json({ error: 'Title, content and type are required.' });
+      return;
+    }
+    const document = promptKnowledgeStore.upsertDocument({
+      projectId: req.params.projectId,
+      title,
+      content,
+      type,
+      permissions: req.body.permissions,
+    } as Parameters<typeof promptKnowledgeStore.upsertDocument>[0]);
+    res.status(201).json({ document });
+  });
+
+  app.delete('/api/knowledge/:projectId/:id', (req: Request, res: Response) => {
+    if (!promptKnowledgeStore.deleteDocument(req.params.id, req.params.projectId)) {
+      res.status(404).json({ error: 'Document not found' });
+      return;
+    }
+    res.status(204).end();
+  });
+
+  app.get('/api/knowledge/:projectId/search', (req: Request, res: Response) => {
+    res.json({
+      results: promptKnowledgeStore.searchDocuments(req.params.projectId, String(req.query.q ?? '')),
+    });
+  });
+
+  app.get('/api/prompt-assignments', (_req: Request, res: Response) => {
+    res.json({ assignments: promptKnowledgeStore.assignments() });
+  });
+
+  app.put('/api/prompt-assignments', (req: Request, res: Response) => {
+    const { agentId, promptId, promptVersion, kind } = req.body ?? {};
+    const prompt = promptKnowledgeStore.getPrompt(promptId);
+    if (!prompt || typeof agentId !== 'string' || typeof kind !== 'string') {
+      res.status(400).json({ error: 'Valid prompt, agent and instruction kind are required.' });
+      return;
+    }
+    const validKinds = ['System Instructions', 'Task Instructions', 'Tool Instructions', 'Output Format', 'Safety Constraints'];
+    if (!validKinds.includes(kind)) {
+      res.status(400).json({ error: 'Invalid instruction kind.' });
+      return;
+    }
+    const assignments = promptKnowledgeStore.assign({
+      agentId,
+      promptId,
+      promptVersion: Number(promptVersion ?? prompt.version),
+      kind: kind as PromptAssignment['kind'],
+    });
+    if (kind === 'System Instructions' && ['planner', 'designer', 'architect', 'coder', 'patcher'].includes(agentId)) {
+      const agent = studioStore.listAgents().find((item) => item.id === agentId);
+      if (agent) {
+        studioStore.updateAgent(agentId as AgentId, {
+          systemPrompt: prompt.content,
+          model: agent.model,
+          temperature: agent.temperature,
+        });
+      }
+    }
+    res.json({ assignments });
+  });
+
+  app.post('/api/prompts/test', async (req: Request, res: Response) => {
+    const { prompt, model, variables } = req.body ?? {};
+    if (typeof prompt !== 'string' || typeof model !== 'string') {
+      res.status(400).json({ error: 'Prompt and model are required.' });
+      return;
+    }
+    let rendered = prompt;
+    for (const [key, value] of Object.entries(variables ?? {})) {
+      rendered = rendered.split(`{{${key}}}`).join(String(value));
+      rendered = rendered.split(`{{ ${key} }}`).join(String(value));
+    }
+    const started = Date.now();
+    try {
+      const result = await completeWith(model, {
+        messages: [{ role: 'user', content: rendered }],
+        temperature: 0.2,
+        timeoutMs: 120_000,
+      });
+      const test = {
+        prompt,
+        model,
+        rendered,
+        response: result.text,
+        executionTimeMs: Date.now() - started,
+        usage: result.usage ?? null,
+      };
+      promptKnowledgeStore.recordTest(test);
+      res.json(test);
+    } catch (error) {
+      res.status(502).json({
+        error: error instanceof Error ? error.message : 'Prompt test failed',
+        executionTimeMs: Date.now() - started,
+        model,
+      });
     }
   });
 
